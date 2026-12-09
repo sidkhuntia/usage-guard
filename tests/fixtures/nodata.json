@@ -1,0 +1,25 @@
+{
+ "version": 2,
+ "now": 1796757841.865124,
+ "threshold": 95.0,
+ "paused": false,
+ "paused_until": null,
+ "source": null,
+ "data_ts": null,
+ "windows": [],
+ "using_overage": false,
+ "would_block": false,
+ "blocking": false,
+ "reasons": [],
+ "resume_at": null,
+ "heartbeat": {
+  "ts": 1796757821.865124,
+  "event": "PreToolUse",
+  "session_id": null,
+  "cwd": null,
+  "decision": "allow",
+  "source": null,
+  "test_override": false
+ },
+ "last_block": null
+}

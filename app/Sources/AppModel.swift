@@ -1,0 +1,95 @@
+import AppKit
+import Foundation
+import UserNotifications
+
+@MainActor
+final class AppModel: ObservableObject {
+    @Published private(set) var status: GuardStatus?
+    @Published private(set) var error: String?
+    @Published private(set) var hookEvents: [String] = []
+    @Published var loginEnabled = LoginItem.isEnabled
+
+    let client: GuardClient
+    private var timer: Timer?
+    private var lastNotifiedBlock: Double?
+    private var notificationsReady = false
+
+    init(client: GuardClient = GuardClient(), preview: GuardStatus? = nil) {
+        self.client = client
+        if let preview {
+            status = preview
+            hookEvents = ["UserPromptSubmit", "PreToolUse", "PostToolBatch"]
+            return
+        }
+        lastNotifiedBlock = (try? client.status())?.lastBlock?.ts  // don't notify for blocks from before launch
+        refresh()
+        timer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.refresh() }
+        }
+        requestNotifications()
+    }
+
+    func refresh() { apply { try $0.status() } }
+    func pause(seconds: Int) { apply { try $0.pause(seconds: seconds) } }
+    func pauseUntilReset() { apply { try $0.pauseUntilReset() } }
+    func resume() { apply { try $0.resume() } }
+    func setThreshold(_ value: Int) { apply { try $0.setThreshold(value) } }
+
+    func setLogin(_ enabled: Bool) {
+        do {
+            try LoginItem.setEnabled(enabled)
+        } catch {
+            self.error = "Open at login: \(error.localizedDescription)"
+        }
+        loginEnabled = LoginItem.isEnabled
+    }
+
+    func openLog() {
+        NSWorkspace.shared.open(URL(fileURLWithPath: client.guardDir + "/guard.log"))
+    }
+
+    func openFolder() {
+        NSWorkspace.shared.open(URL(fileURLWithPath: client.guardDir))
+    }
+
+    private func apply(_ op: @escaping @Sendable (GuardClient) throws -> GuardStatus) {
+        let client = self.client
+        Task.detached {
+            let events = client.installedHookEvents()
+            let result = Result { try op(client) }
+            await MainActor.run {
+                self.hookEvents = events
+                switch result {
+                case .success(let new):
+                    self.status = new
+                    self.error = nil
+                    self.notifyIfNewBlock(new)
+                case .failure(let err):
+                    self.error = err.localizedDescription
+                }
+            }
+        }
+    }
+
+    // MARK: notifications
+
+    private func requestNotifications() {
+        guard Bundle.main.bundleIdentifier != nil else { return }
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { granted, _ in
+            Task { @MainActor in self.notificationsReady = granted }
+        }
+    }
+
+    private func notifyIfNewBlock(_ s: GuardStatus) {
+        guard let block = s.lastBlock, block.ts != lastNotifiedBlock else { return }
+        lastNotifiedBlock = block.ts
+        guard notificationsReady else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "Usage Guard stopped Claude"
+        content.body = (s.reasons.first ?? "Plan usage reached the threshold")
+            + (s.resumeAt.map { ". Resumes in \(Fmt.span($0 - s.now))." } ?? ".")
+        content.sound = .default
+        UNUserNotificationCenter.current().add(
+            UNNotificationRequest(identifier: "block-\(block.ts)", content: content, trigger: nil))
+    }
+}

@@ -1,0 +1,53 @@
+{
+ "version": 2,
+ "now": 1796757841.865124,
+ "threshold": 95.0,
+ "paused": true,
+ "paused_until": 1796760541.0,
+ "source": "t3",
+ "data_ts": 1796757746.0,
+ "windows": [
+  {
+   "name": "five_hour",
+   "label": "5h",
+   "used_pct": 97.0,
+   "resets_at": 1796764141.865124,
+   "expired": false
+  },
+  {
+   "name": "seven_day",
+   "label": "7d",
+   "used_pct": 58.0,
+   "resets_at": 1796947841.865124,
+   "expired": false
+  }
+ ],
+ "using_overage": false,
+ "would_block": true,
+ "blocking": false,
+ "reasons": [
+  "5h window at 97% (resets in 1h45m)"
+ ],
+ "resume_at": 1796764141.865124,
+ "heartbeat": {
+  "ts": 1796757821.865124,
+  "event": "PreToolUse",
+  "session_id": null,
+  "cwd": null,
+  "decision": "block",
+  "source": "t3",
+  "test_override": false
+ },
+ "last_block": {
+  "ts": 1796757821.865124,
+  "event": "PreToolUse",
+  "session_id": null,
+  "cwd": null,
+  "decision": "block",
+  "source": "t3",
+  "test_override": false,
+  "reasons": [
+   "5h window at 97% (resets in 1h45m)"
+  ]
+ }
+}
