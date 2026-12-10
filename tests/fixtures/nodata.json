@@ -1,6 +1,6 @@
 {
- "version": 2,
- "now": 1796757841.865124,
+ "version": 3,
+ "now": 1796856631.884941,
  "threshold": 95.0,
  "paused": false,
  "paused_until": null,
@@ -13,13 +13,15 @@
  "reasons": [],
  "resume_at": null,
  "heartbeat": {
-  "ts": 1796757821.865124,
+  "ts": 1796856611.884941,
   "event": "PreToolUse",
   "session_id": null,
   "cwd": null,
   "decision": "allow",
+  "scope": null,
   "source": null,
   "test_override": false
  },
- "last_block": null
+ "last_block": null,
+ "sessions": []
 }

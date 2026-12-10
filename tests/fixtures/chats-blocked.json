@@ -1,0 +1,90 @@
+{
+ "version": 3,
+ "now": 1796856631.884941,
+ "threshold": 95.0,
+ "paused": false,
+ "paused_until": null,
+ "source": "t3",
+ "data_ts": 1796856536.0,
+ "windows": [
+  {
+   "name": "five_hour",
+   "label": "5h",
+   "used_pct": 99.0,
+   "resets_at": 1796862931.884941,
+   "expired": false
+  },
+  {
+   "name": "seven_day",
+   "label": "7d",
+   "used_pct": 41.0,
+   "resets_at": 1797046631.884941,
+   "expired": false
+  }
+ ],
+ "using_overage": false,
+ "would_block": true,
+ "blocking": true,
+ "reasons": [
+  "5h window at 99% (resets in 1h45m)"
+ ],
+ "resume_at": 1796862931.884941,
+ "heartbeat": {
+  "ts": 1796856611.884941,
+  "event": "PreToolUse",
+  "session_id": null,
+  "cwd": null,
+  "decision": "block",
+  "scope": "global",
+  "source": "t3",
+  "test_override": false
+ },
+ "last_block": {
+  "ts": 1796856611.884941,
+  "event": "PreToolUse",
+  "session_id": null,
+  "cwd": null,
+  "decision": "block",
+  "scope": "global",
+  "source": "t3",
+  "test_override": false,
+  "reasons": [
+   "5h window at 99% (resets in 1h45m)"
+  ],
+  "title": null
+ },
+ "sessions": [
+  {
+   "session_id": "c1",
+   "title": "Refactor billing",
+   "first_prompt": null,
+   "cwd": "/Users/me/work/c1",
+   "cost_usd": 5.31,
+   "rules": {
+    "no_credits": false,
+    "budget_usd": 5.0,
+    "exempt": false
+   },
+   "first_seen": 1796856001.884941,
+   "last_seen": 1796856601.884941,
+   "blocked": true,
+   "block_reason": "chat budget reached: $5.31 spent of $5.00"
+  },
+  {
+   "session_id": "c2",
+   "title": "Weekly report",
+   "first_prompt": null,
+   "cwd": "/Users/me/work/c2",
+   "cost_usd": 1.1,
+   "rules": {
+    "no_credits": true,
+    "budget_usd": null,
+    "exempt": false
+   },
+   "first_seen": 1796855631.884941,
+   "last_seen": 1796856231.884941,
+   "blocked": true,
+   "block_reason": "no-credits: 5h window at 99% (limit 98%)"
+  }
+ ]
+}

@@ -43,6 +43,11 @@ struct GuardClient: Sendable {
     func resume() throws -> GuardStatus { try run(["--resume"]) }
     func setThreshold(_ value: Int) throws -> GuardStatus { try run(["--threshold", String(value)]) }
 
+    /// rule: "no-credits" | "exempt" with value "on"/"off", or "budget" with a dollar amount / "off".
+    func setChatRule(_ sessionId: String, _ rule: String, _ value: String) throws -> GuardStatus {
+        try run(["--session", sessionId, "--set", rule, value])
+    }
+
     /// Which of the three guard hooks are registered in ~/.claude/settings.json.
     func installedHookEvents() -> [String] {
         guard let data = FileManager.default.contents(atPath: settingsPath),

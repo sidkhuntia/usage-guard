@@ -15,6 +15,10 @@ struct PanelView: View {
                     Text("No usage reading yet. Send one message in T3 Code or Claude Code.")
                         .font(.callout).foregroundStyle(.secondary)
                 }
+                if !s.sessions.isEmpty {
+                    Divider()
+                    chatsSection(s)
+                }
                 Divider()
                 controls(s)
                 Divider()
@@ -26,7 +30,7 @@ struct PanelView: View {
             bottomBar
         }
         .padding(14)
-        .frame(width: 320)
+        .frame(width: 360)
     }
 
     // MARK: sections
@@ -58,6 +62,32 @@ struct PanelView: View {
         if !missing.isEmpty {
             banner("Hooks missing in settings.json: \(missing.joined(separator: ", ")). Run scripts/install.sh.",
                    color: .red, symbol: "wrench.and.screwdriver.fill")
+        }
+    }
+
+    private func chatsSection(_ s: GuardStatus) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Chats").font(.callout.weight(.semibold))
+                Spacer()
+                Text("Rules apply to one chat only").font(.callout).foregroundStyle(.secondary)
+            }
+            if s.sessions.count > Self.inlineChats {
+                ScrollView { chatRows(s) }.frame(maxHeight: 330)
+            } else {
+                chatRows(s)  // short lists render inline (a ScrollView draws blank in --render)
+            }
+        }
+    }
+
+    static let inlineChats = 5
+
+    private func chatRows(_ s: GuardStatus) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(s.sessions) { chat in
+                ChatRow(chat: chat, now: s.now, model: model)
+                if chat.id != s.sessions.last?.id { Divider() }
+            }
         }
     }
 
@@ -213,5 +243,77 @@ struct WindowRow: View {
         if window.usedPct >= threshold { return .red }
         if window.usedPct >= threshold - GuardStatus.warningMargin { return .orange }
         return .green
+    }
+}
+
+
+struct ChatRow: View {
+    let chat: GuardStatus.Chat
+    let now: Double
+    @ObservedObject var model: AppModel
+    @State private var customBudget = ""
+    @State private var askingCustom = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .firstTextBaseline) {
+                if chat.blocked { Image(systemName: "hand.raised.fill").foregroundStyle(.red) }
+                Text(chat.displayName).font(.callout.weight(.medium)).lineLimit(1).truncationMode(.tail)
+                Spacer(minLength: 6)
+                Text(Fmt.money(chat.costUsd)).font(.callout.monospacedDigit().weight(.semibold))
+            }
+            Text(detail).font(.callout).foregroundStyle(chat.blocked ? Color.red : Color.secondary)
+                .lineLimit(1)
+            HStack(spacing: 8) {
+                chip("No credits", on: chat.rules.noCredits) { model.setNoCredits(chat, !chat.rules.noCredits) }
+                    .help("Stop this chat at 98% of either window, even when the guard is paused or off")
+                chip("Exempt", on: chat.rules.exempt) { model.setExempt(chat, !chat.rules.exempt) }
+                    .help("This chat ignores the global guard; its own rules still apply")
+                Spacer(minLength: 4)
+                budgetMenu
+            }
+        }
+    }
+
+    private var detail: String {
+        let seen = chat.lastSeen.map { "Active \(Fmt.ago($0, now: now))" } ?? "Not seen yet"
+        if chat.blocked, let why = chat.blockReason { return why }
+        return seen
+    }
+
+    private func chip(_ text: String, on: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(text).font(.callout.weight(on ? .semibold : .regular))
+                .padding(.horizontal, 8).padding(.vertical, 3)
+                .background(on ? Color.accentColor : Color.secondary.opacity(0.15),
+                            in: RoundedRectangle(cornerRadius: 6))
+                .foregroundStyle(on ? Color.white : Color.primary)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+
+    private var budgetMenu: some View {
+        Menu {
+            ForEach(Fmt.budgetChoices, id: \.self) { usd in
+                Button(Fmt.money(usd).replacingOccurrences(of: ".00", with: "")) { model.setBudget(chat, usd: usd) }
+            }
+            Button("Custom…") { askingCustom = true }
+            Divider()
+            Button("Off") { model.setBudget(chat, usd: nil) }
+        } label: {
+            Text(chat.rules.budgetUsd.map { "Budget " + Fmt.money($0) } ?? "Budget off").font(.callout)
+        }
+        .fixedSize()
+        .alert("Budget for this chat (USD)", isPresented: $askingCustom) {
+            TextField("e.g. 7.50", text: $customBudget)
+            Button("Set") {
+                if let v = Double(customBudget.trimmingCharacters(in: CharacterSet(charactersIn: "$ "))), v > 0 {
+                    model.setBudget(chat, usd: v)
+                }
+                customBudget = ""
+            }
+            Button("Cancel", role: .cancel) { customBudget = "" }
+        }
     }
 }

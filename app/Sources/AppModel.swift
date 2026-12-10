@@ -34,6 +34,15 @@ final class AppModel: ObservableObject {
     func pauseUntilReset() { apply { try $0.pauseUntilReset() } }
     func resume() { apply { try $0.resume() } }
     func setThreshold(_ value: Int) { apply { try $0.setThreshold(value) } }
+    func setNoCredits(_ chat: GuardStatus.Chat, _ on: Bool) { setRule(chat, "no-credits", on ? "on" : "off") }
+    func setExempt(_ chat: GuardStatus.Chat, _ on: Bool) { setRule(chat, "exempt", on ? "on" : "off") }
+    func setBudget(_ chat: GuardStatus.Chat, usd: Double?) {
+        setRule(chat, "budget", usd.map { String(format: "%g", $0) } ?? "off")
+    }
+    private func setRule(_ chat: GuardStatus.Chat, _ rule: String, _ value: String) {
+        let sid = chat.sessionId
+        apply { try $0.setChatRule(sid, rule, value) }
+    }
 
     func setLogin(_ enabled: Bool) {
         do {
@@ -85,9 +94,8 @@ final class AppModel: ObservableObject {
         lastNotifiedBlock = block.ts
         guard notificationsReady else { return }
         let content = UNMutableNotificationContent()
-        content.title = "Usage Guard stopped Claude"
-        content.body = (s.reasons.first ?? "Plan usage reached the threshold")
-            + (s.resumeAt.map { ". Resumes in \(Fmt.span($0 - s.now))." } ?? ".")
+        content.title = block.scope == "chat" ? "Usage Guard stopped a chat" : "Usage Guard stopped Claude"
+        content.body = s.blockNotificationBody
         content.sound = .default
         UNUserNotificationCenter.current().add(
             UNNotificationRequest(identifier: "block-\(block.ts)", content: content, trigger: nil))

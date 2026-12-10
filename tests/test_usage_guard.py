@@ -1,4 +1,5 @@
 """Tests for guard/usage_guard.py. Run: python3 -m unittest discover -s tests -v"""
+import glob
 import json
 import os
 import shutil
@@ -396,7 +397,7 @@ class Performance(GuardTestCase):
         self.assertLess(elapsed, 1.0, "read_t3 took %.2fs" % elapsed)
 
 
-@unittest.skipUnless(os.path.isdir(os.path.expanduser("~/.t3/userdata/logs/provider")), "no T3 logs")
+@unittest.skipUnless(glob.glob(os.path.expanduser("~/.t3/userdata/logs/provider/events.*")), "no T3 logs")
 class RealT3Logs(unittest.TestCase):
     """Read-only smoke test against this machine's real T3 Code logs."""
 

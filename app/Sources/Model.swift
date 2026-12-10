@@ -1,6 +1,6 @@
 import Foundation
 
-/// Mirrors `usage_guard.py --status` (version 2). Pure data + formatting, no UI.
+/// Mirrors `usage_guard.py --status` (version 3). Pure data + formatting, no UI.
 struct GuardStatus: Codable, Equatable {
     struct Window: Codable, Equatable, Identifiable {
         let name: String
@@ -21,6 +21,59 @@ struct GuardStatus: Codable, Equatable {
         let ts: Double
         let event: String?
         let decision: String?
+        let sessionId: String?
+        let scope: String?   // "chat" or "global" for a block
+        let title: String?   // chat title for a chat block
+
+        enum CodingKeys: String, CodingKey {
+            case ts, event, decision, scope, title
+            case sessionId = "session_id"
+        }
+    }
+
+    /// One chat (Claude Code session) the guard has seen, with its own rules.
+    struct Chat: Codable, Equatable, Identifiable {
+        struct Rules: Codable, Equatable {
+            var noCredits: Bool
+            var budgetUsd: Double?
+            var exempt: Bool
+
+            enum CodingKeys: String, CodingKey {
+                case exempt
+                case noCredits = "no_credits"
+                case budgetUsd = "budget_usd"
+            }
+        }
+
+        let sessionId: String
+        let title: String?
+        let firstPrompt: String?
+        let cwd: String?
+        let costUsd: Double
+        let rules: Rules
+        let lastSeen: Double?
+        let blocked: Bool
+        let blockReason: String?
+        var id: String { sessionId }
+
+        enum CodingKeys: String, CodingKey {
+            case title, cwd, rules, blocked
+            case sessionId = "session_id"
+            case firstPrompt = "first_prompt"
+            case costUsd = "cost_usd"
+            case lastSeen = "last_seen"
+            case blockReason = "block_reason"
+        }
+
+        /// Title, else the first prompt, else the project folder, else a short id.
+        var displayName: String {
+            if let t = title, !t.isEmpty { return t }
+            if let p = firstPrompt, !p.isEmpty { return p }
+            if let c = cwd, !c.isEmpty { return (c as NSString).lastPathComponent }
+            return String(sessionId.prefix(8))
+        }
+
+        var hasRules: Bool { rules.noCredits || rules.exempt || rules.budgetUsd != nil }
     }
 
     let version: Int
@@ -38,15 +91,36 @@ struct GuardStatus: Codable, Equatable {
     let resumeAt: Double?
     let heartbeat: Heartbeat?
     let lastBlock: Heartbeat?
+    let sessions: [Chat]
 
     enum CodingKeys: String, CodingKey {
-        case version, now, threshold, paused, source, windows, blocking, reasons, heartbeat
+        case version, now, threshold, paused, source, windows, blocking, reasons, heartbeat, sessions
         case pausedUntil = "paused_until"
         case dataTs = "data_ts"
         case usingOverage = "using_overage"
         case wouldBlock = "would_block"
         case resumeAt = "resume_at"
         case lastBlock = "last_block"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        version = try c.decode(Int.self, forKey: .version)
+        now = try c.decode(Double.self, forKey: .now)
+        threshold = try c.decode(Double.self, forKey: .threshold)
+        paused = try c.decode(Bool.self, forKey: .paused)
+        pausedUntil = try c.decodeIfPresent(Double.self, forKey: .pausedUntil)
+        source = try c.decodeIfPresent(String.self, forKey: .source)
+        dataTs = try c.decodeIfPresent(Double.self, forKey: .dataTs)
+        windows = try c.decode([Window].self, forKey: .windows)
+        usingOverage = try c.decode(Bool.self, forKey: .usingOverage)
+        wouldBlock = try c.decode(Bool.self, forKey: .wouldBlock)
+        blocking = try c.decode(Bool.self, forKey: .blocking)
+        reasons = try c.decode([String].self, forKey: .reasons)
+        resumeAt = try c.decodeIfPresent(Double.self, forKey: .resumeAt)
+        heartbeat = try c.decodeIfPresent(Heartbeat.self, forKey: .heartbeat)
+        lastBlock = try c.decodeIfPresent(Heartbeat.self, forKey: .lastBlock)
+        sessions = try c.decodeIfPresent([Chat].self, forKey: .sessions) ?? []  // older guard: no chats
     }
 
     static func decode(_ data: Data) throws -> GuardStatus {
@@ -91,6 +165,20 @@ extension GuardStatus {
         }
     }
 
+    /// Chats stopped by their own rules right now.
+    var blockedChats: [Chat] { sessions.filter(\.blocked) }
+
+    /// Body text for the notification about the latest block, naming the chat for chat blocks.
+    var blockNotificationBody: String {
+        let resume = resumeAt.map { ". Resumes in \(Fmt.span($0 - now))." } ?? "."
+        if let b = lastBlock, b.scope == "chat" {
+            let chat = sessions.first { $0.sessionId == b.sessionId }
+            let name = chat?.displayName ?? b.title ?? "A chat"
+            return "\(name): \(chat?.blockReason ?? "chat rule reached")."
+        }
+        return (reasons.first ?? "Plan usage reached the threshold") + resume
+    }
+
     var menuBarSymbol: String {
         switch state {
         case .ok: return "gauge.with.dots.needle.33percent"
@@ -103,6 +191,12 @@ extension GuardStatus {
 }
 
 enum Fmt {
+    /// "$0.07", "$3.42", "$12.80"
+    static func money(_ usd: Double) -> String { String(format: "$%.2f", usd) }
+
+    /// Budget menu choices, in dollars.
+    static let budgetChoices: [Double] = [1, 2, 5, 10, 20]
+
     /// "now", "45m", "2h14m", "3d4h"
     static func span(_ seconds: Double) -> String {
         let s = Int(seconds)
