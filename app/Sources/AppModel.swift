@@ -26,7 +26,14 @@ final class AppModel: ObservableObject {
         timer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refresh() }
         }
-        requestNotifications()
+        DispatchQueue.main.async {
+            Updates.shared.start()
+            if Integration.bundled && (try? Integration.configure("status")) != true {
+                Integration.prompt()
+                self.refresh()
+            }
+            self.requestNotifications()
+        }
     }
 
     func refresh() { apply { try $0.status() } }

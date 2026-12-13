@@ -1,0 +1,8 @@
+#!/bin/bash
+set -eu
+case "$(/usr/bin/uname -m)" in
+  arm64) arch=aarch64 ;;
+  x86_64) arch=x86_64 ;;
+  *) exit 1 ;;
+esac
+exec "$(dirname "$0")/runtime/$arch/bin/python3.13" -I -B "$@"

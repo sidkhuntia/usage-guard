@@ -30,7 +30,7 @@ For ChatGPT, implement an adapter for a supported client and check its actual qu
 1. Verify terminal snapshot collection and custom status lines during fresh installs, upgrades and removal on clean Macs with and without T3. Check hook execution with the real client.
 2. Replay partial, stale, malformed and out-of-order events, including account switches. Verify both windows across resets and interruptions. Test concurrent chats, resumed sessions, forks and subagents. Confirm no duplicate billing entries before enabling any paid cap.
 3. Benchmark hook latency and memory on long transcripts, large log directories and parallel tool calls. Record p50, p95, p99 and timeouts by hardware and client version. Each installation runs locally, so compatibility and per-machine overhead are the main scaling questions.
-4. Choose a license, document stored prompts and local paths, provide redacted diagnostics, add macOS CI and prepare signed, notarized binaries for broad distribution.
+4. Provide redacted diagnostics and prepare signed, notarized binaries for broad distribution.
 5. Pilot with a small opt-in group, then expand to 100 users. Track successful setup, missing readings, unexpected charges, false stops and recovery after reset. Investigate every unexpected charge before expanding. Collect feedback without uploading transcripts.
 
 A hook can stop future work only at supported checkpoints. In-flight requests and concurrent workers can cross a limit. Avoid promising a guaranteed spending ceiling.

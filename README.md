@@ -6,19 +6,39 @@ A local macOS menu bar app for Claude Code subscription users. Choose when to st
 
 ## Install on macOS
 
-1. Open [GitHub Releases](https://github.com/sidkhuntia/usage-guard/releases) and download **Usage-Guard-macOS.zip** under Assets. Choose the packaged ZIP instead of GitHub’s source archive.
-2. Extract the ZIP and double-click **Install.command** inside the folder. Keep the folder together. The installer backs up existing Claude Code settings and opens the menu bar app.
-3. Restart Claude Code. Open the shield in the menu bar to check protection.
+Requires macOS 14 or later and Claude Code. The universal app includes Python for Apple silicon and Intel. T3 Code, Xcode and a separate Python installation are optional for the packaged app.
 
-The ZIP includes a universal app for Apple silicon and Intel Macs running macOS 14 or later. It needs Claude Code and Apple’s `/usr/bin/python3` (3.9+). If Python is missing, run `xcode-select --install` in Terminal first. No Git checkout or Swift compilation is needed. This preview is ad-hoc signed and has not been notarized. macOS may block opening downloaded files. Use the source build below if you prefer to build locally.
+1. Download **Usage-Guard-macOS.zip** from [Releases](https://github.com/sidkhuntia/usage-guard/releases). Extract it.
+2. Drag **Usage Guard.app** to Applications. Keep its name unchanged.
+3. Open the app and choose **Connect Claude Code**. Restart Claude Code.
 
-To update, run the new release’s **Install.command**. To remove the app and restore your previous status line, double-click **Uninstall.command** in the extracted folder. No administrator password is needed.
+This alpha is ad-hoc signed. Apple has not notarized it, so macOS may block the download. The source build below is an alternative. Older releases with an Install.command launcher use a different installer.
 
-**T3 Code is optional.** The terminal status line supplies usage data on its own. T3 Code sessions can also use local provider logs. The freshest reading wins, so use the same Claude account in both clients.
+**Upgrading** — quit Usage Guard and replace the app in the same location. Reopen it. The hooks run from the app bundle and update along with it. When migrating from the script installer, use Connect Claude Code to replace existing registrations. If you have a second copy, remove its login item and quit it before launching the new one.
 
-## Build from source and verify
+**Removing** — choose the gear menu → Disconnect Claude Code before deleting the app. This restores the previous status line and removes the three hooks. Restart Claude Code. Local history and settings backups remain on disk.
 
-Requires macOS 14 or later, Claude Code, Python 3 and Swift build tools. From the repository root, run `scripts/install.sh`. It builds and opens the app, installs the hook, and configures the terminal status line. Restart existing Claude Code sessions so they load the new settings.
+## Homebrew
+
+The cask lives in this repository. For private testing, use a GitHub account with access, SSH access for Git and an authenticated GitHub CLI. Review the [cask](Casks/usage-guard.rb) before trusting it. The first two commands add the tap and trust only this cask. The download step puts the authenticated release in Homebrew’s cache for checksum verification.
+
+```bash
+brew tap sidkhuntia/usage-guard git@github.com:sidkhuntia/usage-guard.git
+brew trust --cask sidkhuntia/usage-guard/usage-guard
+cask=sidkhuntia/usage-guard/usage-guard
+archive="$(brew --cache --cask "$cask")"
+mkdir -p "$(dirname "$archive")"
+gh release download v0.2.0-alpha.1 -R sidkhuntia/usage-guard -p Usage-Guard-macOS.zip -O "$archive"
+brew install --cask "$cask"
+```
+
+Open Usage Guard to connect Claude Code. Use `brew uninstall --cask sidkhuntia/usage-guard/usage-guard` to remove it. Once the repository and release are public, the cache step can be skipped and the tap can use HTTPS.
+
+## Build from source
+
+With Xcode and the macOS command line tools installed, run `scripts/package.sh`. This downloads checksum-pinned standalone Python archives and Sparkle, then produces `build/Usage-Guard-macOS.zip`. Extract and install as above. The older `scripts/install.sh` and `scripts/uninstall.sh` pair is for development with Apple Python and a local Swift build. Avoid mixing installation methods.
+
+## Verify protection
 
 1. Open the shield in the menu bar. Confirm that the installed hooks are detected.
 2. Check both percentages, their reset times and the age of the latest reading. The guard uses Claude Code status line snapshots and T3 provider events.
@@ -67,23 +87,24 @@ Rules follow the Claude Code session ID. Forking or resuming under a new ID star
 
 The installed CLI also works without the menu bar app.
 
-    guard="$HOME/.claude/hooks/usage-guard.py"
-    /usr/bin/python3 "$guard" --status
-    /usr/bin/python3 "$guard" --five-hour 85
-    /usr/bin/python3 "$guard" --seven-day 95
-    /usr/bin/python3 "$guard" --threshold 90   # set both together
-    /usr/bin/python3 "$guard" --credits block
-    /usr/bin/python3 "$guard" --strict on
-    /usr/bin/python3 "$guard" --pause 1800
-    /usr/bin/python3 "$guard" --pause reset
-    /usr/bin/python3 "$guard" --resume
-    /usr/bin/python3 "$guard" --session SESSION_ID --set no-credits on
+    resources="/Applications/Usage Guard.app/Contents/Resources"
+    guard="$resources/usage-guard.py"
+    "$resources/run-python" "$guard" --status
+    "$resources/run-python" "$guard" --five-hour 85
+    "$resources/run-python" "$guard" --seven-day 95
+    "$resources/run-python" "$guard" --threshold 90   # set both together
+    "$resources/run-python" "$guard" --credits block
+    "$resources/run-python" "$guard" --strict on
+    "$resources/run-python" "$guard" --pause 1800
+    "$resources/run-python" "$guard" --pause reset
+    "$resources/run-python" "$guard" --resume
+    "$resources/run-python" "$guard" --session SESSION_ID --set no-credits on
 
 ## Limits and local data
 
 The guard cannot interrupt an in-flight request or guarantee a spending ceiling. Concurrent agents can overshoot. Client hook failures, timeouts, changes to T3's internal log format or delayed provider readings can affect enforcement. Use provider-side spending restrictions when available.
 
-The guard reads local provider logs and chat transcripts. Its state in `~/.claude/usage-guard/` can include session IDs, prompts, titles, working directories, timestamps and cost estimates. Review logs and status output before sharing. Run `scripts/uninstall.sh` to remove the integration. Local history and backups remain on disk.
+The guard reads local provider logs and chat transcripts. Its state in `~/.claude/usage-guard/` can include session IDs, prompts, titles, working directories, timestamps and cost estimates. Review logs and status output before sharing. Local history and backups remain on disk.
 
 ## Development
 
@@ -94,8 +115,10 @@ The guard reads local provider logs and chat transcripts. Its state in `~/.claud
 See the [release plan](RELEASE.md) for validation gates and future integrations.
 
 
-## Packaging a release
+## Releases and updates
 
-Run `scripts/package.sh` followed by `tests/package_flow.sh`. The second command verifies the checksum, unpacks the ZIP into a temporary folder, installs twice, checks terminal-only enforcement and uninstalls. The app and process launch commands are stubbed during this test.
+The gear menu opens [Releases](https://github.com/sidkhuntia/usage-guard/releases) for private alpha builds. Automatic updates require a signed Sparkle feed. See [Distribution](DISTRIBUTION.md) for packaging, Homebrew, testing and signing.
 
-The macOS prerelease workflow builds downloadable artifacts on manual dispatch. Pushing a version tag beginning with `v` also publishes a GitHub prerelease after the tests pass. Keep the bundle version in `scripts/build-app.sh` aligned with the release.
+## License
+
+[MIT](LICENSE). Python and Sparkle retain their own licenses. The distributed app includes notices in Contents/Resources.

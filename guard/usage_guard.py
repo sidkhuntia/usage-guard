@@ -52,6 +52,7 @@ import glob
 import json
 import os
 import re
+import shlex
 import sys
 import time
 
@@ -527,12 +528,19 @@ def _evaluate(paths, now, override, failure):
     }
 
 
+def cli_command():
+    runner = os.path.join(os.path.dirname(os.path.abspath(__file__)), "run-python")
+    if os.path.isfile(runner):
+        return shlex.join([runner, os.path.abspath(__file__)])
+    return "python3 ~/.claude/hooks/usage-guard.py"
+
+
 def block_message(status):
     parts = ["Usage guard: stopping to avoid spending usage credits. " + "; ".join(status["reasons"]) + ". "]
     parts.append("Stops at 5h %.0f%% / 7d %.0f%%. " % (status["five_hour_threshold"], status["seven_day_threshold"]))
     if status["resume_at"]:
         parts.append("Resumes automatically after the window resets. ")
-    cmd = "python3 ~/.claude/hooks/usage-guard.py"
+    cmd = cli_command()
     if status["strict"] and status["data_issue"]:
         if status.get("refresh_available"):
             parts.append("For a single refresh prompt with possible charges, enter !guard refresh. ")
@@ -1216,7 +1224,7 @@ def fail_closed_output(paths, error):
         return ""
     return json.dumps({"continue": False, "stopReason": (
         "Usage guard: internal error (%s), so usage can't be verified and strict mode stops. "
-        "To continue anyway: python3 ~/.claude/hooks/usage-guard.py --strict off" % type(error).__name__)})
+        "To continue anyway: %s --strict off" % (type(error).__name__, cli_command()))})
 
 
 def main(argv):

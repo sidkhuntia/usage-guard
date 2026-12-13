@@ -13,6 +13,10 @@ jobs:
       - run: scripts/test.sh
       - run: scripts/package.sh
       - run: tests/package_flow.sh
+      - run: |
+          scripts/cask.sh 0.2.0-alpha.1
+          tests/cask_flow.sh
+        if: github.event_name == 'workflow_dispatch'
       - uses: actions/upload-artifact@v4
         with:
           name: Usage-Guard-macOS
@@ -40,4 +44,4 @@ jobs:
           gh release create "$GITHUB_REF_NAME" Usage-Guard-macOS.zip SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
             --title "Usage Guard $GITHUB_REF_NAME" \
-            --notes "macOS 14+, Apple silicon and Intel. Extract the ZIP and open Install.command. Requires Apple Python 3.9+. This preview is ad-hoc signed and has not been notarized."
+            --notes "macOS 14+, Apple silicon and Intel. Move Usage Guard.app to Applications and open it to connect Claude Code. Python is bundled. This preview is ad-hoc signed and has not been notarized."

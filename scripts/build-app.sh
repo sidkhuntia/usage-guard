@@ -6,8 +6,10 @@ APP="build/Usage Guard.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 if [[ "${1:-}" == --universal ]]; then
+  scripts/dependencies.sh
+  scripts/bundle-runtime.sh "$APP"
   for arch in arm64 x86_64; do
-    swiftc -O -parse-as-library -swift-version 5 -target "$arch-apple-macos14.0" \
+    swiftc -F build/deps/sparkle -framework Sparkle -Xlinker -rpath -Xlinker @executable_path/../Frameworks -O -parse-as-library -swift-version 5 -target "$arch-apple-macos14.0" \
       -o "build/UsageGuard-$arch" app/Sources/*.swift
   done
   lipo -create build/UsageGuard-{arm64,x86_64} -output "$APP/Contents/MacOS/UsageGuard"
@@ -24,11 +26,15 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleDisplayName</key><string>Usage Guard</string>
   <key>CFBundleExecutable</key><string>UsageGuard</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.1.0</string>
-  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleShortVersionString</key><string>0.2.0</string>
+  <key>CFBundleVersion</key><string>2</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
 </dict></plist>
 PLIST
+if [[ -n "${SPARKLE_PUBLIC_KEY:-}" && "${1:-}" == --universal ]]; then
+  plutil -insert SUPublicEDKey -string "$SPARKLE_PUBLIC_KEY" "$APP/Contents/Info.plist"
+  plutil -insert SUFeedURL -string "https://github.com/sidkhuntia/usage-guard/releases/latest/download/appcast.xml" "$APP/Contents/Info.plist"
+fi
 codesign --force --sign - "$APP" >/dev/null
 echo "built $APP"

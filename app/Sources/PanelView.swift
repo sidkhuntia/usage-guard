@@ -94,7 +94,16 @@ struct PanelView: View {
             Toggle("Open at login", isOn: Binding(get: { model.loginEnabled }, set: { model.setLogin($0) }))
                 .toggleStyle(.checkbox).font(.callout)
             Spacer()
-            Button("Log") { model.openLog() }
+            Menu {
+                if Integration.bundled {
+                    Button("Connect or repair Claude Code…") { Integration.prompt(); model.refresh() }
+                    Button("Disconnect Claude Code…") { Integration.prompt(remove: true) }
+                    Divider()
+                }
+                Button("Check for Updates…") { Updates.shared.check() }
+                Button("Open Log") { model.openLog() }
+            } label: { Image(systemName: "gearshape") }
+            .fixedSize().accessibilityLabel("Settings")
             Button("Quit") { NSApp.terminate(nil) }
         }
         .controlSize(.small)
@@ -120,7 +129,7 @@ struct PanelView: View {
         }
         let missing = ["UserPromptSubmit", "PreToolUse", "PostToolBatch"].filter { !model.hookEvents.contains($0) }
         if !missing.isEmpty {
-            banner("Hooks missing in settings.json: \(missing.joined(separator: ", ")). Run scripts/install.sh.",
+            banner("Hooks missing in settings.json: \(missing.joined(separator: ", ")). Open Settings to connect Claude Code.",
                    color: .red, symbol: "wrench.and.screwdriver.fill")
         }
         if s.legacyContract {

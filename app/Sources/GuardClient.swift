@@ -3,8 +3,8 @@ import Foundation
 /// Talks to the installed guard script. All guard logic lives in Python;
 /// the app only displays `--status` and calls the CLI verbs.
 struct GuardClient: Sendable {
-    var python = "/usr/bin/python3"
-    var script = NSHomeDirectory() + "/.claude/hooks/usage-guard.py"
+    var python = Integration.bundled ? Integration.runner.path : "/usr/bin/python3"
+    var script = Integration.bundled ? Integration.resources.appendingPathComponent("usage-guard.py").path : NSHomeDirectory() + "/.claude/hooks/usage-guard.py"
     var settingsPath = NSHomeDirectory() + "/.claude/settings.json"
     var guardDir = NSHomeDirectory() + "/.claude/usage-guard"
 
