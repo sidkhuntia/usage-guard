@@ -1,27 +1,51 @@
 {
- "version": 3,
- "now": 1796856631.884941,
+ "version": 4,
+ "now": 1797195131.934301,
+ "provider": "claude",
+ "account_id": "default",
  "threshold": 95.0,
+ "five_hour_threshold": 95.0,
+ "seven_day_threshold": 95.0,
+ "credits_allowed": false,
+ "strict": true,
  "paused": false,
  "paused_until": null,
  "source": null,
  "data_ts": null,
+ "data_issue": "no usage reading available",
  "windows": [],
  "using_overage": false,
- "would_block": false,
- "blocking": false,
- "reasons": [],
+ "paid_usd": null,
+ "would_block": true,
+ "protection_blocking": true,
+ "blocking": true,
+ "reasons": [
+  "usage data unreliable: no usage reading available"
+ ],
  "resume_at": null,
  "heartbeat": {
-  "ts": 1796856611.884941,
+  "ts": 1797195111.934301,
   "event": "PreToolUse",
   "session_id": null,
   "cwd": null,
-  "decision": "allow",
-  "scope": null,
+  "decision": "block",
+  "scope": "global",
   "source": null,
   "test_override": false
  },
- "last_block": null,
+ "last_block": {
+  "ts": 1797195111.934301,
+  "event": "PreToolUse",
+  "session_id": null,
+  "cwd": null,
+  "decision": "block",
+  "scope": "global",
+  "source": null,
+  "test_override": false,
+  "reasons": [
+   "usage data unreliable: no usage reading available"
+  ],
+  "title": null
+ },
  "sessions": []
 }

@@ -1,0 +1,43 @@
+name: macOS prerelease
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/test.sh
+      - run: scripts/package.sh
+      - run: tests/package_flow.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Usage-Guard-macOS
+          path: |
+            build/Usage-Guard-macOS.zip
+            build/SHA256SUMS
+          if-no-files-found: error
+  prerelease:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Usage-Guard-macOS
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release already exists. Keeping its original assets."
+            exit 0
+          fi
+          gh release create "$GITHUB_REF_NAME" Usage-Guard-macOS.zip SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
+            --title "Usage Guard $GITHUB_REF_NAME" \
+            --notes "macOS 14+, Apple silicon and Intel. Extract the ZIP and open Install.command. Requires Apple Python 3.9+. This preview is ad-hoc signed and has not been notarized."

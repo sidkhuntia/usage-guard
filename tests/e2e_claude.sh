@@ -17,7 +17,7 @@ bad() { echo "FAIL  $(echo "$1" | head -c 600)"; fail=$((fail+1)); }
 
 CLAUDE=${CLAUDE_BIN:-$(command -v claude 2>/dev/null || echo "$HOME/.claude/local/claude")}
 [ -x "$CLAUDE" ] || { echo "claude CLI not found (set CLAUDE_BIN)"; exit 2; }
-CMD="HOME=$GH /usr/bin/python3 $REPO/guard/usage_guard.py"
+printf -v CMD 'HOME=%q /usr/bin/python3 %q' "$GH" "$REPO/guard/usage_guard.py"
 SETTINGS="$WORK/.e2e-settings.json"
 /usr/bin/python3 - "$SETTINGS" "$CMD" <<'PY'
 import json, sys
@@ -25,7 +25,7 @@ path, cmd = sys.argv[1], sys.argv[2]
 hooks = {}
 for event in ("UserPromptSubmit", "PreToolUse", "PostToolBatch"):
     entry = {"hooks": [{"type": "command", "command": cmd, "timeout": 10}]}
-    if event != "UserPromptSubmit":
+    if event == "PreToolUse":
         entry = dict(matcher="*", **entry)
     hooks[event] = [entry]
 json.dump({"hooks": hooks}, open(path, "w"))
@@ -38,7 +38,7 @@ fresh_snapshot() { # 5h and 7d both at 40%
 override() { # $1 = extra json members, e.g. '"threshold":1,"ignore_pause":true'
   printf '{"cwd_prefix":"%s","expires":%d,%s}' "$WORK" $(( $(date +%s) + 300 )) "$1" > "$OVR"
 }
-guard() { eval "$CMD" '"$@"'; }
+guard() { HOME="$GH" /usr/bin/python3 "$REPO/guard/usage_guard.py" "$@"; }
 newid() { uuidgen | tr 'A-Z' 'a-z'; }
 run() { # $1 prompt, $2 optional session id
   local sid=(); [ -n "${2:-}" ] && sid=(--session-id "$2")

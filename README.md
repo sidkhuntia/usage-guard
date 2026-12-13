@@ -1,48 +1,101 @@
 # Usage Guard
 
-Stops Claude Code (terminal or T3 Code) before it starts spending paid usage credits, plus a menu bar app to see and control it.
+A local macOS menu bar app for Claude Code subscription users. Choose when to stop work in the shared five-hour and weekly windows, and decide separately whether to allow paid credits. The hook checks before prompts, before tools and after tool batches.
 
-## How it works
-- `guard/usage_guard.py` is installed as `~/.claude/hooks/usage-guard.py` and runs on `UserPromptSubmit`, `PreToolUse` and `PostToolBatch`.
-- It reads your plan usage from the freshest source: T3 Code's provider logs (the SDK's `rate_limit_event`) or the statusline snapshot (terminal sessions).
-- When the 5h or 7d window reaches the threshold (default 95%), or overage is already in use, it returns `{"continue": false}` and Claude stops. It resumes on its own after the window resets.
-- Fails open: if the guard itself breaks, Claude keeps working and the error goes to `~/.claude/usage-guard/guard.log`.
+**Pre-release.** One Claude subscription per macOS user is supported. The default profile is a local label. It does not authenticate or distinguish subscriptions. Use the same account in T3 Code and the terminal. Account switching, ChatGPT and credits-only accounts are outside this release.
 
-## Per-chat rules
-Each chat (one Claude Code `session_id`; a T3 thread keeps one id across turns) can have its own rules on top of the global guard. A chat stops at whichever limit it hits first.
-- **No credits**: the chat runs only while both the 5h and 7d windows are below 98% (file `no_credit_threshold` to change it) and overage isn't in use. It ignores a global pause or Off, including an open-ended one.
-- **Budget $X**: the chat stops when its estimated cost, subagents included, reaches X. Cost is metered from the transcripts (`~/.claude/projects/<proj>/<sid>.jsonl` and `<sid>/subagents/*.jsonl`), deduplicated by message id, using a price table fitted to Claude Code's own `costUSD`. Unknown models are priced at the most expensive known model.
-- **Exempt**: the chat ignores the global guard (threshold, pause state and overage stop). Its own no-credits and budget rules still apply.
+## Install on macOS
 
-Set them from inside the chat (the prompt is intercepted by the hook and never reaches the model; `claude -p` echoes the original prompt after the reply):
+1. Open [GitHub Releases](https://github.com/sidkhuntia/usage-guard/releases) and download **Usage-Guard-macOS.zip** under Assets. Choose the packaged ZIP instead of GitHub’s source archive.
+2. Extract the ZIP and double-click **Install.command** inside the folder. Keep the folder together. The installer backs up existing Claude Code settings and opens the menu bar app.
+3. Restart Claude Code. Open the shield in the menu bar to check protection.
 
-    !guard                          status: chat cost, rules, 5h/7d usage
-    !guard no-credits [on|off]
-    !guard budget <5 | $5 | 5.50 | off>
-    !guard exempt [on|off]
+The ZIP includes a universal app for Apple silicon and Intel Macs running macOS 14 or later. It needs Claude Code and Apple’s `/usr/bin/python3` (3.9+). If Python is missing, run `xcode-select --install` in Terminal first. No Git checkout or Swift compilation is needed. This preview is ad-hoc signed and has not been notarized. macOS may block opening downloaded files. Use the source build below if you prefer to build locally.
+
+To update, run the new release’s **Install.command**. To remove the app and restore your previous status line, double-click **Uninstall.command** in the extracted folder. No administrator password is needed.
+
+**T3 Code is optional.** The terminal status line supplies usage data on its own. T3 Code sessions can also use local provider logs. The freshest reading wins, so use the same Claude account in both clients.
+
+## Build from source and verify
+
+Requires macOS 14 or later, Claude Code, Python 3 and Swift build tools. From the repository root, run `scripts/install.sh`. It builds and opens the app, installs the hook, and configures the terminal status line. Restart existing Claude Code sessions so they load the new settings.
+
+1. Open the shield in the menu bar. Confirm that the installed hooks are detected.
+2. Check both percentages, their reset times and the age of the latest reading. The guard uses Claude Code status line snapshots and T3 provider events.
+3. Set an early stop for each window. The default is 95% for both. Whichever limit is reached first stops new work at the next hook. Each window resets independently.
+4. Leave paid credits blocked unless you explicitly want to permit overage. Use `!guard` in a chat to inspect its rules.
+
+### Waiting for usage data
+
+Strict protection defaults to on. A first launch, an idle session or a reset can leave the guard waiting for fresh data. Claude Code may supply usage fields only after an API response. Refreshing the panel rereads local data and cannot force a provider update.
+
+Check the account and remaining allowance in Claude. Restart the client and check the status line. Readings older than 15 minutes are stale. For missing, stale or reset data, use `!guard refresh` in the affected chat to review the risk. If you accept possible charges, enter `!guard refresh confirm`, then send exactly `Reply OK` within 60 seconds. Only this one prompt can pass the data check. Tool calls and other chats stay protected. A different prompt cancels the permission. The guard refuses this exception for known stops, reader errors and chats with No credits enabled.
+
+Check both readings before starting an unattended task. The refresh can consume allowance or credits and cannot guarantee a new reading. Turning off Strict mode relaxes the data check across all chats until you turn it back on.
+
+### Controls and precedence
+
+| Control | Effect |
+|---|---|
+| Strict protection | Stops work when required usage data is unavailable or unreliable. |
+| Paid credits blocked | Stops at an exhausted active window or when the provider reports overage. Reaching 100% alone does not prove a charge. |
+| Paid credits allowed | Permits overage subject to the other rules. This can incur charges without a dollar ceiling. |
+| Five-hour and weekly stops | Independently stop at or above each selected percentage. |
+| Pause or chat exemption | Skips the early percentage stops. Strict protection, credit blocking and chat-specific restrictions still apply. |
+| No credits for a chat | Adds a 98% stop for either window and blocks reported overage, even if paid credits are allowed globally. |
+| Estimated chat budget | Optionally stops at a token-based API price estimate, including subscription work and subagents. |
+
+**Upgrading from an earlier build** — a legacy shared percentage supplies the initial thresholds. An indefinite pause or an exempt chat no longer grants permission to use paid credits. Review your choices after installation.
+
+### Understanding costs
+
+A chat with $30 of estimated API usage can consume $0 of paid credits if the subscription covers it. The estimate is useful for limiting work. It cannot establish a charge. The guard reports the billed amount as unknown. Neither reaching a threshold nor observing an overage flag establishes how many dollars a chat spent. No paid-dollar budget is offered.
+
+## Commands
+
+Run these locally in a Claude Code chat. The hook intercepts them even while ordinary prompts are blocked.
+
+    !guard
+    !guard no-credits on
+    !guard budget 5
+    !guard budget off
+    !guard exempt on
     !guard clear
     !guard help
 
-or in the app's Chats section, or from the CLI: `--session <sid> --set no_credits on|off | budget N|off | exempt on|off | clear`.
+Rules follow the Claude Code session ID. Forking or resuming under a new ID starts with defaults. Set defaults in `~/.claude/usage-guard/default_rules.json`, for example `{"no_credits": true}`.
 
-Notes:
-- Rules belong to one `session_id`. **A forked or resumed-as-new chat gets a new id and starts without rules.** Put `{"no_credits": true}` in `~/.claude/usage-guard/default_rules.json` (also `budget_usd`, `exempt`) to give every new chat defaults.
-- `!guard` commands work even while the chat is blocked, so you can raise the budget or turn a rule off.
-- State is in `~/.claude/usage-guard/sessions/<sid>.json`, locked with `flock` because parallel tool calls run hooks concurrently.
-- The meter is an estimate. Fast mode (`speed: "fast"`) and web search prices are assumptions, and 5m cache writes are assumed at 1.25x input (current Claude Code writes 1h).
+The installed CLI also works without the menu bar app.
 
-## Menu bar app
-Shows both windows, a Chats section (title, cost, last active, No credits and Exempt toggles, budget menu), the threshold, the data source and when the hook last ran. Also lets you change the threshold, pause the guard (30m / 1h / 3h / until the window resets) or resume it, toggle open at login, and open the log. It notifies you when the guard stops Claude.
+    guard="$HOME/.claude/hooks/usage-guard.py"
+    /usr/bin/python3 "$guard" --status
+    /usr/bin/python3 "$guard" --five-hour 85
+    /usr/bin/python3 "$guard" --seven-day 95
+    /usr/bin/python3 "$guard" --threshold 90   # set both together
+    /usr/bin/python3 "$guard" --credits block
+    /usr/bin/python3 "$guard" --strict on
+    /usr/bin/python3 "$guard" --pause 1800
+    /usr/bin/python3 "$guard" --pause reset
+    /usr/bin/python3 "$guard" --resume
+    /usr/bin/python3 "$guard" --session SESSION_ID --set no-credits on
 
-## Commands
-    scripts/install.sh      # install hook + settings + app (idempotent, makes backups)
-    scripts/test.sh         # offline: Python tests (system + default python), Swift model tests, app build, panel renders
-    tests/e2e_claude.sh     # real `claude -p` runs with the repo's guard as hooks, in a temp HOME (a few small Haiku requests)
-    python3 tests/mutation_test.py   # breaks each key condition in a temp copy; the unit tests must fail
-    scripts/uninstall.sh
+## Limits and local data
 
-CLI: `python3 ~/.claude/hooks/usage-guard.py --status | --pause 3600 | --pause reset | --resume | --threshold 90 | --session <sid> --set budget 5`
+The guard cannot interrupt an in-flight request or guarantee a spending ceiling. Concurrent agents can overshoot. Client hook failures, timeouts, changes to T3's internal log format or delayed provider readings can affect enforcement. Use provider-side spending restrictions when available.
 
-## Limits
-- Best effort: a request already in flight can't be stopped, and parallel subagents can overshoot slightly. The hard backstop is a $0 member spend limit set by your Team admin.
-- Depends on T3 Code's internal log format, which could change.
+The guard reads local provider logs and chat transcripts. Its state in `~/.claude/usage-guard/` can include session IDs, prompts, titles, working directories, timestamps and cost estimates. Review logs and status output before sharing. Run `scripts/uninstall.sh` to remove the integration. Local history and backups remain on disk.
+
+## Development
+
+- `scripts/test.sh` runs offline Python tests, an isolated installed workflow, Swift model tests, a build and fixture renders.
+- `python3 tests/mutation_test.py` deliberately changes guard logic in temporary copies to check test coverage.
+- `tests/e2e_claude.sh` makes real Claude requests and can consume allowance or credits. Its simulated readings do not measure actual billing.
+
+See the [release plan](RELEASE.md) for validation gates and future integrations.
+
+
+## Packaging a release
+
+Run `scripts/package.sh` followed by `tests/package_flow.sh`. The second command verifies the checksum, unpacks the ZIP into a temporary folder, installs twice, checks terminal-only enforcement and uninstalls. The app and process launch commands are stubbed during this test.
+
+The macOS prerelease workflow builds downloadable artifacts on manual dispatch. Pushing a version tag beginning with `v` also publishes a GitHub prerelease after the tests pass. Keep the bundle version in `scripts/build-app.sh` aligned with the release.

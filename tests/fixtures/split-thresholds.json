@@ -1,0 +1,53 @@
+{
+ "version": 4,
+ "now": 1797195131.934301,
+ "provider": "claude",
+ "account_id": "default",
+ "threshold": 95.0,
+ "five_hour_threshold": 90.0,
+ "seven_day_threshold": 98.0,
+ "credits_allowed": false,
+ "strict": true,
+ "paused": false,
+ "paused_until": null,
+ "source": "t3",
+ "data_ts": 1797195036.0,
+ "data_issue": null,
+ "windows": [
+  {
+   "name": "five_hour",
+   "label": "5h",
+   "used_pct": 88.0,
+   "threshold": 95.0,
+   "resets_at": 1797201431.934301,
+   "expired": false
+  },
+  {
+   "name": "seven_day",
+   "label": "7d",
+   "used_pct": 41.0,
+   "threshold": 95.0,
+   "resets_at": 1797385131.934301,
+   "expired": false
+  }
+ ],
+ "using_overage": false,
+ "paid_usd": null,
+ "would_block": false,
+ "protection_blocking": false,
+ "blocking": false,
+ "reasons": [],
+ "resume_at": null,
+ "heartbeat": {
+  "ts": 1797195111.934301,
+  "event": "PreToolUse",
+  "session_id": null,
+  "cwd": null,
+  "decision": "allow",
+  "scope": null,
+  "source": "t3",
+  "test_override": false
+ },
+ "last_block": null,
+ "sessions": []
+}

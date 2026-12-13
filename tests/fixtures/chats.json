@@ -1,34 +1,45 @@
 {
- "version": 3,
- "now": 1796856631.884941,
+ "version": 4,
+ "now": 1797195131.934301,
+ "provider": "claude",
+ "account_id": "default",
  "threshold": 95.0,
+ "five_hour_threshold": 95.0,
+ "seven_day_threshold": 95.0,
+ "credits_allowed": false,
+ "strict": true,
  "paused": false,
  "paused_until": null,
  "source": "t3",
- "data_ts": 1796856536.0,
+ "data_ts": 1797195036.0,
+ "data_issue": null,
  "windows": [
   {
    "name": "five_hour",
    "label": "5h",
    "used_pct": 62.0,
-   "resets_at": 1796862931.884941,
+   "threshold": 95.0,
+   "resets_at": 1797201431.934301,
    "expired": false
   },
   {
    "name": "seven_day",
    "label": "7d",
    "used_pct": 41.0,
-   "resets_at": 1797046631.884941,
+   "threshold": 95.0,
+   "resets_at": 1797385131.934301,
    "expired": false
   }
  ],
  "using_overage": false,
+ "paid_usd": null,
  "would_block": false,
+ "protection_blocking": false,
  "blocking": false,
  "reasons": [],
  "resume_at": null,
  "heartbeat": {
-  "ts": 1796856611.884941,
+  "ts": 1797195111.934301,
   "event": "PreToolUse",
   "session_id": null,
   "cwd": null,
@@ -45,13 +56,14 @@
    "first_prompt": null,
    "cwd": "/Users/me/work/c1",
    "cost_usd": 3.42,
+   "paid_usd": null,
    "rules": {
     "no_credits": false,
     "budget_usd": 5.0,
     "exempt": false
    },
-   "first_seen": 1796856001.884941,
-   "last_seen": 1796856601.884941,
+   "first_seen": 1797194501.934301,
+   "last_seen": 1797195101.934301,
    "blocked": false,
    "block_reason": null
   },
@@ -61,13 +73,14 @@
    "first_prompt": "fix the flaky login test in CI",
    "cwd": "/Users/me/work/c2",
    "cost_usd": 0.0,
+   "paid_usd": null,
    "rules": {
     "no_credits": true,
     "budget_usd": null,
     "exempt": false
    },
-   "first_seen": 1796855131.884941,
-   "last_seen": 1796855731.884941,
+   "first_seen": 1797193631.934301,
+   "last_seen": 1797194231.934301,
    "blocked": false,
    "block_reason": null
   },
@@ -77,15 +90,16 @@
    "first_prompt": null,
    "cwd": "/Users/me/work/c3",
    "cost_usd": 12.8,
+   "paid_usd": null,
    "rules": {
     "no_credits": false,
     "budget_usd": 10.0,
     "exempt": true
    },
-   "first_seen": 1796848831.884941,
-   "last_seen": 1796849431.884941,
+   "first_seen": 1797187331.934301,
+   "last_seen": 1797187931.934301,
    "blocked": true,
-   "block_reason": "chat budget reached: $12.80 spent of $10.00"
+   "block_reason": "chat budget reached: est. $12.80 / $10.00"
   },
   {
    "session_id": "c4",
@@ -93,13 +107,14 @@
    "first_prompt": null,
    "cwd": "/Users/me/work/c4",
    "cost_usd": 0.07,
+   "paid_usd": null,
    "rules": {
     "no_credits": false,
     "budget_usd": null,
     "exempt": false
    },
-   "first_seen": 1796683231.884941,
-   "last_seen": 1796683831.884941,
+   "first_seen": 1797021731.934301,
+   "last_seen": 1797022331.934301,
    "blocked": false,
    "block_reason": null
   }

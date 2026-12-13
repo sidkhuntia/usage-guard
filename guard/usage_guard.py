@@ -2,8 +2,9 @@
 """Usage guard: stop Claude Code before it spends paid usage credits.
 
 Hook mode (no arguments): installed on UserPromptSubmit, PreToolUse and
-PostToolBatch. Reads the freshest 5h / 7d plan usage and, at or above the
-threshold or once overage is in use, prints {"continue": false, ...}.
+PostToolBatch. Reads the freshest 5h / 7d plan usage and, at or above a window's
+stop percentage, once a window is exhausted or overage is in use, or (strict mode)
+when the reading is missing/partial/stale/invalid, prints {"continue": false, ...}.
 
 Usage sources, freshest wins:
   t3          T3 Code provider logs: the SDK's `rate_limit_event`.
@@ -14,7 +15,13 @@ CLI (used by the menu bar app):
   --pause SECONDS|reset    pause blocking for SECONDS, or until the blocking window resets
   --pause forever          pause with no end (shown as a warning)
   --resume                 remove any pause
-  --threshold PERCENT      set the threshold
+  --five-hour PERCENT      stop percentage for the 5h window (default 95)
+  --seven-day PERCENT      stop percentage for the 7d window (default 95)
+  --threshold PERCENT      legacy: set both stop percentages
+  --credits allow|block    may Claude spend paid credits? (default block)
+  --strict on|off          block when usage data is missing/partial/stale/invalid/expired
+                           or the guard hits an internal error (default on)
+                           (policy flags can be combined in one call)
   --session SID --set no_credits on|off | budget N|off | exempt on|off | clear
                            per-chat rules (see below)
 
@@ -22,13 +29,21 @@ Per-chat rules, stored in ~/.claude/usage-guard/sessions/<session_id>.json and s
 inside a chat with `!guard ...` (see HELP_TEXT) or from the app:
   no_credits  stop the chat while either window is at or above no_credit_threshold
               (default 98) or overage is in use, even when the global guard is paused/Off
-  budget_usd  stop the chat once its estimated cost (subagents included) reaches it
-  exempt      the chat ignores the global guard (its own rules still apply)
+  budget_usd  stop the chat once its estimated API-price cost (subagents included) reaches it;
+              an estimate from token counts, not your bill (subscription usage is not charged per token)
+  exempt      skip early percentage stops only (protection and chat rules still apply)
 Rules belong to one session_id: a forked chat is a new session and starts without them.
 
-State lives in ~/.claude/usage-guard/: threshold, pause (or legacy `disable`),
-guard.log, heartbeat.json, last_block.json, snapshot.json.
-The hook fails open: any internal error allows the action and is logged.
+Policy (what to stop on) lives in
+~/.claude/usage-guard/providers/claude/accounts/default/policy.json. Without that file the
+legacy ~/.claude/usage-guard/threshold seeds both percentages; credits default to block and
+strict to on. Pause / Off / exempt relax the early percentages ONLY. They never lift a
+strict data stop or the credit stop (an active window at >=100% or reported overage while
+credits are blocked). Per-chat no-credits is stricter than a global `--credits allow`.
+Other state in ~/.claude/usage-guard/: pause (or legacy `disable`), guard.log, heartbeat.json,
+last_block.json, snapshot.json.
+Strict (default): any internal error or unreliable reading stops the action and is logged;
+`--strict off` and `!guard` still work. With strict off the hook fails open.
 Compatible with the macOS system Python (3.9).
 """
 import calendar
@@ -45,8 +60,13 @@ try:
 except ImportError:  # not on Windows; the guard is macOS-only, but fail open
     fcntl = None
 
-VERSION = 3
+VERSION = 4
 DEFAULT_THRESHOLD = 95.0
+PROVIDER = "claude"
+ACCOUNT_ID = "default"
+STALE_SECONDS = 15 * 60       # strict: a reading older than this is stale
+FUTURE_SKEW_SECONDS = 300     # a reading dated further ahead than this is invalid
+REQUIRED_WINDOWS = ("five_hour", "seven_day")
 DEFAULT_NO_CREDIT_THRESHOLD = 98.0
 SESSION_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 SESSION_LIST_DAYS = 7
@@ -65,7 +85,9 @@ class Paths(object):
         self.home = home
         self.dir = os.path.join(home, ".claude", "usage-guard")
         self.snapshot = os.path.join(self.dir, "snapshot.json")
-        self.threshold = os.path.join(self.dir, "threshold")
+        self.threshold = os.path.join(self.dir, "threshold")  # legacy: seeds the policy when it has none
+        self.account_dir = os.path.join(self.dir, "providers", PROVIDER, "accounts", ACCOUNT_ID)
+        self.policy = os.path.join(self.account_dir, "policy.json")
         self.pause = os.path.join(self.dir, "pause")
         self.legacy_disable = os.path.join(self.dir, "disable")
         self.log = os.path.join(self.dir, "guard.log")
@@ -123,6 +145,33 @@ def iso_to_epoch(s):
 
 # ---------------------------------------------------------------- usage sources
 
+def finite_number(v):
+    """A finite, non-bool number from a number or numeric string, else None."""
+    if isinstance(v, bool):
+        return None
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if f == f and f not in (float("inf"), float("-inf")) else None
+
+
+def parse_window(name, used, scale, resets, invalid):
+    """(percent, resets_at or None) for one window, or None if unusable.
+    Problems are appended to `invalid` as (window name, message)."""
+    label = LABELS.get(name, name)
+    pct = finite_number(used)
+    if pct is None or pct < 0:
+        invalid.append((name, "%s usage value is invalid" % label))
+        return None
+    reset_at = None
+    if resets is not None:
+        reset_at = finite_number(resets)
+        if reset_at is None:
+            invalid.append((name, "%s reset time is invalid" % label))
+    return pct * scale, reset_at
+
+
 def read_t3(paths):
     """Newest rate_limit_event across the most recently written T3 logs."""
     try:
@@ -146,17 +195,28 @@ def read_t3(paths):
                 payload = obj["event"]["payload"]  # EVENT_MARK already pins its type
                 ts = iso_to_epoch(payload["written_at"])
                 info = payload["rate_limit_info"]
+                if not isinstance(info, dict):
+                    raise TypeError("rate_limit_info is not an object")
             except (ValueError, KeyError, TypeError, AttributeError):
                 continue
             if best is None or ts > best["ts"]:
-                windows = {}
-                for name, w in (info.get("unifiedWindows") or {}).items():
-                    if isinstance(w, dict) and w.get("utilization") is not None:
-                        windows[name] = (float(w["utilization"]) * 100.0, w.get("resetsAt"))
+                windows, invalid = {}, []
+                unified = info.get("unifiedWindows")
+                for name, w in (unified.items() if isinstance(unified, dict) else ()):
+                    if not isinstance(w, dict):
+                        if name in REQUIRED_WINDOWS:
+                            invalid.append((name, "%s window entry is invalid" % LABELS[name]))
+                        continue
+                    if w.get("utilization") is None:
+                        continue
+                    parsed = parse_window(name, w["utilization"], 100.0, w.get("resetsAt"), invalid)
+                    if parsed:
+                        windows[name] = parsed
                 best = {
                     "source": "t3",
                     "ts": ts,
                     "windows": windows,
+                    "invalid": invalid,
                     "using_overage": bool(info.get("isUsingOverage") or info.get("overageInUse")),
                 }
             break  # this file's newest event is all we need from it
@@ -164,46 +224,146 @@ def read_t3(paths):
 
 
 def read_snapshot(paths):
+    """The statusline snapshot, None when there is none. A snapshot that exists but is
+    unreadable comes back as an invalid reading (ts 0, so any valid reading outranks it)."""
+    if not os.path.exists(paths.snapshot):
+        return None
     snap = read_json(paths.snapshot)
     if not isinstance(snap, dict):
-        return None
-    windows = {}
-    for name in ("five_hour", "seven_day"):
+        return {"source": "statusline", "ts": 0.0, "windows": {}, "using_overage": False,
+                "invalid": [(None, "statusline snapshot is unreadable")]}
+    windows, invalid = {}, []
+    for name in REQUIRED_WINDOWS:
         w = snap.get(name)
-        if isinstance(w, dict) and w.get("used_percentage") is not None:
-            try:
-                windows[name] = (float(w["used_percentage"]), w.get("resets_at"))
-            except (TypeError, ValueError):
-                continue
-    try:
-        ts = float(snap.get("ts") or 0)
-    except (TypeError, ValueError):
+        if w is None:
+            continue
+        if not isinstance(w, dict):
+            invalid.append((name, "%s window entry is invalid" % LABELS[name]))
+            continue
+        if w.get("used_percentage") is None:
+            continue
+        parsed = parse_window(name, w["used_percentage"], 1.0, w.get("resets_at"), invalid)
+        if parsed:
+            windows[name] = parsed
+    ts = finite_number(snap.get("ts") or 0)
+    if ts is None:
+        ts = 0.0
+        invalid.append((None, "statusline snapshot has an invalid timestamp"))
+    if not windows and not invalid:
         return None
-    if not windows:
-        return None
-    return {"source": "statusline", "ts": ts, "windows": windows, "using_overage": False}
+    return {"source": "statusline", "ts": ts, "windows": windows, "using_overage": False,
+            "invalid": invalid}
+
+
+def load_reading(paths, now):
+    """(freshest usable reading or None, [problems with reading the sources]). Never raises."""
+    readings, problems = [], []
+    for label, reader in (("T3 logs", read_t3), ("statusline snapshot", read_snapshot)):
+        try:
+            r = reader(paths)
+        except Exception as e:  # a crashing reader must not look like "all clear"
+            log(paths, "reading %s failed: %r" % (label, e))
+            problems.append("could not read usage from the %s (%s)" % (label, type(e).__name__))
+            continue
+        if r:
+            readings.append(r)
+    usable = [r for r in readings if r["ts"] <= now + FUTURE_SKEW_SECONDS]
+    if readings and not usable:
+        problems.append("usage reading is dated in the future")
+    return (max(usable, key=lambda r: r["ts"]) if usable else None), problems
+
+
+def reading_issues(reading, problems, now):
+    """Human-readable reasons the data can't be trusted (empty = reliable)."""
+    issues = list(problems)
+    if reading is None:
+        if not issues:
+            issues.append("no usage reading available")
+        return issues
+    invalid = reading.get("invalid") or []
+    bad = set(n for n, _ in invalid if n)
+    issues += [msg for _, msg in invalid]
+    if not reading["ts"]:
+        issues.append("usage reading has no timestamp")
+    elif now - reading["ts"] > STALE_SECONDS:
+        issues.append("usage reading is stale (updated %s ago)" % fmt_span(now - reading["ts"]))
+    for name in REQUIRED_WINDOWS:
+        label = LABELS[name]
+        if name in bad:
+            continue
+        if name not in reading["windows"]:
+            issues.append("%s window missing from the reading" % label)
+            continue
+        resets_at = reading["windows"][name][1]
+        if resets_at is None:
+            issues.append("%s reset time missing" % label)
+        elif resets_at <= now:
+            issues.append("%s reading expired (window reset %s ago)" % (label, fmt_span(now - resets_at)))
+    return issues
 
 
 # ---------------------------------------------------------------- settings
 
+def valid_percent(value):
+    """A stop percentage in [1, 100] as float, else None."""
+    v = finite_number(value)
+    return v if v is not None and 1.0 <= v <= 100.0 else None
+
+
 def get_threshold(paths):
+    """Legacy global threshold file; seeds the policy percentages when there is no policy."""
     try:
         with open(paths.threshold) as f:
             value = float(f.read().strip())
     except (OSError, ValueError):
         return DEFAULT_THRESHOLD
-    if not (1.0 <= value <= 100.0):
-        return DEFAULT_THRESHOLD
-    return value
+    return valid_percent(value) or DEFAULT_THRESHOLD
+
+
+def load_policy(paths):
+    """Effective policy. Each field falls back on its own, always toward the protective side:
+    percentages -> legacy threshold file -> 95, credits -> block, strict -> on.
+    A missing, corrupt or hand-edited file can never switch protection off."""
+    stored = read_json(paths.policy)
+    if not isinstance(stored, dict):
+        stored = {}
+    legacy = get_threshold(paths)
+    return {
+        "five_hour_threshold": valid_percent(stored.get("five_hour_threshold")) or legacy,
+        "seven_day_threshold": valid_percent(stored.get("seven_day_threshold")) or legacy,
+        "credits_allowed": stored.get("credits_allowed") is True,
+        "strict": stored.get("strict") is not False,
+    }
+
+
+def save_policy(paths, policy):
+    os.makedirs(paths.account_dir, exist_ok=True)
+    out = {"version": 1, "provider": PROVIDER, "account_id": ACCOUNT_ID}
+    out.update((k, policy[k]) for k in ("five_hour_threshold", "seven_day_threshold",
+                                        "credits_allowed", "strict"))
+    write_json_atomic(paths.policy, out)
+
+
+def update_policy(paths, five_hour=None, seven_day=None, credits_allowed=None, strict=None):
+    """Validate every given field, then write them all (or none). Raises ValueError."""
+    policy = load_policy(paths)
+    for key, value in (("five_hour_threshold", five_hour), ("seven_day_threshold", seven_day)):
+        if value is not None:
+            v = valid_percent(value)
+            if v is None:
+                raise ValueError("threshold must be a number between 1 and 100")
+            policy[key] = v
+    if credits_allowed is not None:
+        policy["credits_allowed"] = bool(credits_allowed)
+    if strict is not None:
+        policy["strict"] = bool(strict)
+    save_policy(paths, policy)
+    return policy
 
 
 def set_threshold(paths, value):
-    value = float(value)
-    if not (1.0 <= value <= 100.0):
-        raise ValueError("threshold must be between 1 and 100")
-    _ensure_dir(paths)
-    with open(paths.threshold, "w") as f:
-        f.write("%g\n" % value)
+    """Legacy: one percentage for both windows."""
+    update_policy(paths, five_hour=value, seven_day=value)
 
 
 def get_pause(paths, now):
@@ -257,56 +417,110 @@ def fmt_span(seconds):
     return "%dm" % max(m, 1)
 
 
+def window_limit(name, five_limit, seven_limit):
+    if name.startswith("five_hour"):
+        return five_limit
+    if name.startswith("seven_day"):
+        return seven_limit
+    return min(five_limit, seven_limit)  # a window we don't know: the stricter of the two
+
+
 def evaluate(paths, now=None, override=None):
+    """The guard's whole decision. Never raises: if the evaluation itself breaks, the status says
+    so (data_issue) and strict mode treats that like any other unreliable reading."""
     now = time.time() if now is None else now
-    readings = [r for r in (read_t3(paths), read_snapshot(paths)) if r]
-    reading = max(readings, key=lambda r: r["ts"]) if readings else None
-    limit = get_threshold(paths)
+    try:
+        return _evaluate(paths, now, override, None)
+    except Exception as e:
+        log(paths, "evaluate error: %r" % (e,))
+        return _evaluate(paths, now, override, "guard error (%s)" % type(e).__name__)
+
+
+def _evaluate(paths, now, override, failure):
+    policy = load_policy(paths)
+    five_limit, seven_limit = policy["five_hour_threshold"], policy["seven_day_threshold"]
+    credits_allowed, strict = policy["credits_allowed"], policy["strict"]
     paused, paused_until = get_pause(paths, now)
     if override:
-        limit = float(override.get("threshold", limit))
+        if "threshold" in override:
+            five_limit = seven_limit = float(override["threshold"])
+        five_limit = float(override.get("five_hour_threshold", five_limit))
+        seven_limit = float(override.get("seven_day_threshold", seven_limit))
+        credits_allowed = bool(override.get("credits_allowed", credits_allowed))
+        strict = bool(override.get("strict", strict))
         if override.get("ignore_pause"):
             paused, paused_until = False, None
 
-    windows, reasons = [], []
+    if failure:
+        reading, problems = None, [failure]
+    else:
+        reading, problems = load_reading(paths, now)
+    issues = reading_issues(reading, problems, now)
+    data_issue = "; ".join(issues) if issues else None
+    data_stop = bool(issues) and strict
+
+    windows, early, exhausted, early_resets, exhausted_resets = [], [], [], [], []
     using_overage = bool(reading and reading["using_overage"])
     if reading:
         for name in sorted(reading["windows"]):
             pct, resets_at = reading["windows"][name]
-            resets_at = float(resets_at) if resets_at is not None else None
             expired = resets_at is not None and resets_at <= now
             label = LABELS.get(name, name)
+            limit = window_limit(name, five_limit, seven_limit)
             windows.append({"name": name, "label": label, "used_pct": round(pct, 1),
-                            "resets_at": resets_at, "expired": expired})
-            if not expired and pct >= limit:
-                reasons.append("%s window at %.0f%% (resets in %s)" % (
+                            "threshold": limit, "resets_at": resets_at, "expired": expired})
+            if expired:
+                continue
+            if pct >= limit:
+                early.append("%s window at %.0f%% (resets in %s)" % (
                     label, pct, fmt_span(resets_at - now) if resets_at else "?"))
-        if using_overage and not reasons:
-            reasons.append("already using overage / usage credits")
+                if resets_at:
+                    early_resets.append(resets_at)
+            if pct >= 100.0:  # raw value decides, not the rounded report
+                exhausted.append(label)
+                if resets_at:
+                    exhausted_resets.append(resets_at)
 
-    would_block = bool(reasons)
-    # A timed pause lifts the threshold margin, never the stop on paid credits.
-    # Only an open-ended pause (Off) lets credits be spent.
-    if paused and paused_until is not None and using_overage:
-        blocking = True
-        reasons = ["already using overage / usage credits (a timed pause doesn't allow paid credits)"]
-    else:
-        blocking = would_block and not paused
-    blocking_resets = [w["resets_at"] for w in windows
-                       if not w["expired"] and w["used_pct"] >= limit and w["resets_at"]]
+    # What no pause, Off or exempt lifts: unreliable data (strict) and the stop on paid credits.
+    protection = []
+    if data_stop:
+        protection.append("usage data unreliable: %s" % data_issue)
+    credit_stop = False
+    if not credits_allowed and (using_overage or exhausted):
+        credit_stop = True
+        reason = "already using overage / usage credits" if using_overage else "plan window exhausted"
+        if paused:
+            reason += " (a timed pause doesn't allow paid credits)" if paused_until is not None \
+                else " (Off doesn't allow paid credits)"
+        protection.append(reason)
+    protection_blocking = data_stop or credit_stop
+    early_hit = bool(early)
+    blocking_resets = early_resets + (exhausted_resets if credit_stop else [])
     return {
         "version": VERSION,
         "now": now,
-        "threshold": limit,
+        "provider": PROVIDER,
+        "account_id": ACCOUNT_ID,
+        "threshold": min(five_limit, seven_limit),  # legacy single value
+        "five_hour_threshold": five_limit,
+        "seven_day_threshold": seven_limit,
+        "credits_allowed": credits_allowed,
+        "strict": strict,
         "paused": paused,
         "paused_until": paused_until,
         "source": reading["source"] if reading else None,
         "data_ts": reading["ts"] if reading else None,
+        "data_issue": data_issue,
+        # Permit only a deliberate bootstrap prompt, never a known stop or reader error.
+        "refresh_available": bool(data_stop and not problems and not early and not using_overage
+                                  and not (reading and reading.get("invalid"))),
         "windows": windows,
         "using_overage": using_overage,
-        "would_block": would_block,
-        "blocking": blocking,
-        "reasons": reasons,
+        "paid_usd": None,  # billing is not observable: unknown, never zero
+        "would_block": early_hit or protection_blocking,
+        "protection_blocking": protection_blocking,
+        "blocking": protection_blocking or (early_hit and not paused),
+        "reasons": protection + early,
         "resume_at": max(blocking_resets) if blocking_resets else None,
         "heartbeat": read_json(paths.heartbeat),
         "last_block": read_json(paths.last_block),
@@ -314,10 +528,20 @@ def evaluate(paths, now=None, override=None):
 
 
 def block_message(status):
-    return ("Usage guard: stopping to avoid spending usage credits. " + "; ".join(status["reasons"])
-            + ". Threshold %.0f%%. Resumes automatically after the window resets. "
-              "To override, use the Usage Guard menu bar app (Pause), or run: "
-              "python3 ~/.claude/hooks/usage-guard.py --pause 3600" % status["threshold"])
+    parts = ["Usage guard: stopping to avoid spending usage credits. " + "; ".join(status["reasons"]) + ". "]
+    parts.append("Stops at 5h %.0f%% / 7d %.0f%%. " % (status["five_hour_threshold"], status["seven_day_threshold"]))
+    if status["resume_at"]:
+        parts.append("Resumes automatically after the window resets. ")
+    cmd = "python3 ~/.claude/hooks/usage-guard.py"
+    if status["strict"] and status["data_issue"]:
+        if status.get("refresh_available"):
+            parts.append("For a single refresh prompt with possible charges, enter !guard refresh. ")
+        parts.append("Strict mode stops when usage can't be verified; to continue anyway: %s --strict off. " % cmd)
+    if not status["credits_allowed"] and (status["using_overage"] or any(
+            w["used_pct"] >= 100.0 and not w["expired"] for w in status["windows"])):
+        parts.append("To allow paid credits: %s --credits allow. " % cmd)
+    parts.append("To skip the early stop, use the Usage Guard menu bar app (Pause), or run: %s --pause 3600" % cmd)
+    return "".join(parts)
 
 
 # ---------------------------------------------------------------- test override
@@ -332,7 +556,8 @@ def active_override(paths, hook_input, now):
     o = read_json(paths.test_override)
     if not isinstance(o, dict):
         return None
-    if float(o.get("expires") or 0) <= now:
+    expires = finite_number(o.get("expires") or 0)
+    if expires is None or expires <= now:
         try:
             os.remove(paths.test_override)
         except OSError:
@@ -609,7 +834,7 @@ def chat_block_reason(paths, st, status, override=None):
             budget = float(ob)
     cost = st["meter"]["cost_usd"]
     if budget is not None and cost >= budget:
-        return "chat budget reached: $%.2f spent of $%.2f" % (cost, budget)
+        return "chat budget reached: est. $%.2f / $%.2f" % (cost, budget)
     if rules.get("no_credits"):
         for w in status["windows"]:
             if not w["expired"] and w["used_pct"] >= limit:
@@ -624,8 +849,9 @@ def chat_block_reason(paths, st, status, override=None):
 HELP_TEXT = ("Usage guard commands for this chat:\n"
              "  !guard                      status\n"
              "  !guard no-credits [on|off]  stop at 98% of the 5h/7d windows, even when the guard is paused/Off\n"
-             "  !guard budget <5|$5|5.50|off>  stop when this chat's estimated cost reaches the amount\n"
-             "  !guard exempt [on|off]      ignore the global guard (chat rules still apply)\n"
+             "  !guard budget <5|$5|5.50|off>  stop when this chat's est. API cost (not your bill) reaches the amount\n"
+             "  !guard exempt [on|off]      skip early stops only (protection and chat rules still apply)\n"
+             "  !guard refresh              explain one-prompt recovery and possible charges\n"
              "  !guard clear                remove this chat's rules\n"
              "  !guard help                 this text\n"
              "Rules belong to this session id; a forked chat starts without them.")
@@ -673,7 +899,11 @@ def describe_rules(rules):
 def status_line(st, status):
     cost = st["meter"]["cost_usd"]
     wins = " ".join("%s %.0f%%" % (w["label"], w["used_pct"]) for w in status["windows"] if not w["expired"])
-    return "chat cost $%.2f | rules: %s | %s" % (cost, describe_rules(st["rules"]), wins or "no usage data")
+    line = "chat cost $%.2f (est. API price, billing unknown) | rules: %s | %s" % (
+        cost, describe_rules(st["rules"]), wins or "no usage data")
+    if status.get("data_issue"):
+        line += " | usage data: %s%s" % (status["data_issue"], " (strict: stopping)" if status.get("strict") else "")
+    return line
 
 
 def apply_rule_change(rules, key, value):
@@ -706,6 +936,14 @@ def handle_command(prompt, st, status):
             return "Usage guard: " + status_line(st, status)
         if cmd == "help":
             return HELP_TEXT
+        if cmd == "refresh":
+            if args != ["confirm"]:
+                return ("Usage guard: a refresh prompt can use paid credits. Check your allowance first. "
+                        "If you accept that risk, enter !guard refresh confirm, then send exactly: Reply OK")
+            if not status.get("refresh_available") or st["rules"]["no_credits"]:
+                return "Usage guard: no refresh available. Check the current limits and data source."
+            st["refresh_until"] = status["now"] + 60
+            return "Usage guard: send exactly ‘Reply OK’ within 60 seconds in this chat. Charges are possible."
         if cmd == "clear":
             apply_rule_change(st["rules"], "clear", None)
             return "Usage guard: this chat's rules cleared."
@@ -741,10 +979,10 @@ def chat_block_message(reason):
 
 
 def chat_step(paths, hook_input, status, now):
-    """Per-chat part of the hook. Returns (state or None, command reply or None)."""
+    """Per-chat part of the hook. Returns state, command reply and whether a refresh was consumed."""
     sid = hook_input.get("session_id")
     if not valid_session_id(sid):
-        return None, None
+        return None, None, False
     prompt = hook_input.get("prompt") if hook_input.get("hook_event_name") == "UserPromptSubmit" else None
     command = isinstance(prompt, str) and is_guard_command(prompt)
     with session_lock(paths, sid) as held:
@@ -755,6 +993,11 @@ def chat_step(paths, hook_input, status, now):
         fill_identity(st, hook_input, now)
         update_meter(paths, st, now)
         reply = None
+        refresh = False
+        if held and isinstance(prompt, str) and "refresh_until" in st:
+            until = st.pop("refresh_until")
+            refresh = (prompt.strip() == "Reply OK" and now < until <= now + 60
+                       and status.get("refresh_available") and not st["rules"]["no_credits"])
         if command:
             if held:
                 reply = handle_command(prompt, st, status)
@@ -763,8 +1006,12 @@ def chat_step(paths, hook_input, status, now):
         changed = fresh or now - prev_seen >= 30 \
             or before != json.dumps(dict(st, last_seen=0), sort_keys=True)
         if held and changed:
-            save_session(paths, st)
-    return st, reply
+            if refresh or "refresh_until" in st:
+                # Consumption must be durable before permitting the prompt.
+                write_json_atomic(session_path(paths, sid), st)
+            else:
+                save_session(paths, st)
+    return st, reply, refresh
 
 
 def run_hook(paths, stdin_text, now=None):
@@ -778,17 +1025,23 @@ def run_hook(paths, stdin_text, now=None):
         hook_input = {}
     override = active_override(paths, hook_input, now)
     status = evaluate(paths, now, override)
-    st, reply = None, None
+    st, reply, refresh = None, None, False
     try:
-        st, reply = chat_step(paths, hook_input, status, now)
-    except Exception as e:  # chat rules fail open; the global guard still applies
+        st, reply, refresh = chat_step(paths, hook_input, status, now)
+    except Exception as e:
         log(paths, "chat error: %r" % (e,))
+        if status["strict"]:
+            return fail_closed_output(paths, e)
     exempt = bool(st and st["rules"]["exempt"])
     chat_reason = chat_block_reason(paths, st, status, override) if st else None
     if reply is not None:
         decision, scope = "command", "chat"
     elif chat_reason:
         decision, scope = "block", "chat"
+    elif refresh:
+        decision, scope = "allow-refresh", "chat"
+    elif status["protection_blocking"]:  # strict data stop / credit stop: pause, Off and exempt don't lift it
+        decision, scope = "block", "global"
     elif status["blocking"] and not exempt:
         decision, scope = "block", "global"
     elif status["would_block"] and not exempt:
@@ -823,7 +1076,8 @@ def run_hook(paths, stdin_text, now=None):
 def session_summary(paths, st, status):
     reason = chat_block_reason(paths, st, status)
     return {"session_id": st["session_id"], "title": st.get("title"), "first_prompt": st.get("first_prompt"),
-            "cwd": st.get("cwd"), "cost_usd": st["meter"]["cost_usd"], "rules": st["rules"],
+            "cwd": st.get("cwd"), "cost_usd": st["meter"]["cost_usd"],  # estimated at API prices, not billed
+            "paid_usd": None, "rules": st["rules"],
             "first_seen": st.get("first_seen"), "last_seen": st.get("last_seen"),
             "blocked": bool(reason), "block_reason": reason}
 
@@ -857,6 +1111,38 @@ def full_status(paths, now):
     status = evaluate(paths, now)
     status["sessions"] = list_sessions(paths, status, now)
     return status
+
+
+POLICY_FLAGS = ("--five-hour", "--seven-day", "--threshold", "--credits", "--strict")
+POLICY_USAGE = ("usage: [--five-hour N] [--seven-day N] [--threshold N] "
+                "[--credits allow|block] [--strict on|off]")
+
+
+def parse_policy_args(argv):
+    """Policy flags -> update_policy kwargs. Later flags win; raises ValueError on any bad one."""
+    changes = {}
+    if len(argv) % 2:
+        raise ValueError(POLICY_USAGE)
+    for flag, value in zip(argv[0::2], argv[1::2]):
+        if flag in ("--five-hour", "--seven-day", "--threshold"):
+            if valid_percent(value) is None:
+                raise ValueError("%s needs a number between 1 and 100" % flag)
+            if flag != "--seven-day":
+                changes["five_hour"] = value
+            if flag != "--five-hour":
+                changes["seven_day"] = value
+        elif flag == "--credits":
+            if value not in ("allow", "block"):
+                raise ValueError("--credits needs allow or block")
+            changes["credits_allowed"] = value == "allow"
+        elif flag == "--strict":
+            on = parse_toggle([value], False)
+            if on is None:
+                raise ValueError("--strict needs on or off")
+            changes["strict"] = on
+        else:
+            raise ValueError(POLICY_USAGE)
+    return changes
 
 
 def run_cli(paths, argv, now=None):
@@ -893,7 +1179,7 @@ def run_cli(paths, argv, now=None):
     if cmd == "--resume":
         clear_pause(paths)
         log(paths, "RESUME")
-        return json.dumps(evaluate(paths, now))
+        return json.dumps(full_status(paths, now))
     if cmd == "--pause":
         arg = argv[1] if len(argv) > 1 else "3600"
         if arg == "forever":
@@ -908,12 +1194,29 @@ def run_cli(paths, argv, now=None):
         set_pause(paths, until)
         log(paths, "PAUSE until %s" % ("forever" if until is None else time.strftime(
             "%Y-%m-%d %H:%M:%S", time.localtime(until))))
-        return json.dumps(evaluate(paths, now))
-    if cmd == "--threshold":
-        set_threshold(paths, argv[1])
-        log(paths, "THRESHOLD %s" % argv[1])
-        return json.dumps(evaluate(paths, now))
+        return json.dumps(full_status(paths, now))
+    if cmd in POLICY_FLAGS:
+        try:
+            update_policy(paths, **parse_policy_args(argv))
+        except ValueError as e:
+            raise SystemExit(str(e))
+        log(paths, "POLICY %s" % " ".join(argv))
+        return json.dumps(full_status(paths, now))
     raise SystemExit("unknown command: %s" % cmd)
+
+
+def fail_closed_output(paths, error):
+    """Hook output after an unexpected internal error. Strict unless the policy says otherwise;
+    an unreadable policy counts as strict."""
+    try:
+        strict = load_policy(paths)["strict"]
+    except Exception:
+        strict = True
+    if not strict:
+        return ""
+    return json.dumps({"continue": False, "stopReason": (
+        "Usage guard: internal error (%s), so usage can't be verified and strict mode stops. "
+        "To continue anyway: python3 ~/.claude/hooks/usage-guard.py --strict off" % type(error).__name__)})
 
 
 def main(argv):
@@ -923,9 +1226,9 @@ def main(argv):
         return 0
     try:
         out = run_hook(paths, sys.stdin.read())
-    except Exception as e:  # fail open
+    except Exception as e:  # strict (the default) fails closed; `--strict off` fails open
         log(paths, "error: %r" % (e,))
-        return 0
+        out = fail_closed_output(paths, e)
     if out:
         print(out)
     return 0

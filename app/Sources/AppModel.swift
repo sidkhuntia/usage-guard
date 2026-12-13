@@ -33,7 +33,20 @@ final class AppModel: ObservableObject {
     func pause(seconds: Int) { apply { try $0.pause(seconds: seconds) } }
     func pauseUntilReset() { apply { try $0.pauseUntilReset() } }
     func resume() { apply { try $0.resume() } }
-    func setThreshold(_ value: Int) { apply { try $0.setThreshold(value) } }
+    func setThreshold(_ window: LimitWindow, _ value: Int) {
+        let args = GuardCommand.threshold(window, value, legacy: status?.legacyContract ?? false)
+        apply { try $0.run(args) }
+    }
+    /// Callers confirm the risk with the user before passing `true`.
+    func setCreditsAllowed(_ allowed: Bool) {
+        let args = GuardCommand.credits(allowed: allowed)
+        apply { try $0.run(args) }
+    }
+    /// Callers confirm the risk with the user before passing `false`.
+    func setStrict(_ on: Bool) {
+        let args = GuardCommand.strict(on)
+        apply { try $0.run(args) }
+    }
     func setNoCredits(_ chat: GuardStatus.Chat, _ on: Bool) { setRule(chat, "no-credits", on ? "on" : "off") }
     func setExempt(_ chat: GuardStatus.Chat, _ on: Bool) { setRule(chat, "exempt", on ? "on" : "off") }
     func setBudget(_ chat: GuardStatus.Chat, usd: Double?) {
@@ -61,9 +74,14 @@ final class AppModel: ObservableObject {
         NSWorkspace.shared.open(URL(fileURLWithPath: client.guardDir))
     }
 
+    // Respect click order and prevent an earlier refresh from undoing a newer choice.
+    private var pendingOperation: Task<Void, Never>?
+
     private func apply(_ op: @escaping @Sendable (GuardClient) throws -> GuardStatus) {
         let client = self.client
-        Task.detached {
+        let previous = pendingOperation
+        pendingOperation = Task.detached {
+            await previous?.value
             let events = client.installedHookEvents()
             let result = Result { try op(client) }
             await MainActor.run {
@@ -94,7 +112,7 @@ final class AppModel: ObservableObject {
         lastNotifiedBlock = block.ts
         guard notificationsReady else { return }
         let content = UNMutableNotificationContent()
-        content.title = block.scope == "chat" ? "Usage Guard stopped a chat" : "Usage Guard stopped Claude"
+        content.title = s.blockNotificationTitle
         content.body = s.blockNotificationBody
         content.sound = .default
         UNUserNotificationCenter.current().add(

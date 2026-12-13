@@ -21,8 +21,10 @@ def iso(epoch):
     return time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(epoch))
 
 
-def t3_event_line(ts, five=None, seven=None, five_reset=NOW + 3600, seven_reset=NOW + 86400,
+def t3_event_line(ts, five=0.10, seven=0.10, five_reset=NOW + 3600, seven_reset=NOW + 86400,
                   overage=False, status="allowed"):
+    """Both windows are present by default (strict mode blocks partial readings);
+    pass five=None / seven=None to leave one out."""
     windows = {}
     if five is not None:
         windows["five_hour"] = {"utilization": five, "resetsAt": five_reset, "status": status}
@@ -147,12 +149,15 @@ class Evaluate(GuardTestCase):
         self.assertIn("7d", s["reasons"][0])
 
     def test_expired_window_is_ignored(self):
+        # strict off isolates the window logic; strict on blocks an expired reading (test_policy.py)
+        ug.update_policy(self.paths, strict=False)
         self.write_log("a", [t3_event_line(NOW - 7200, five=0.99, five_reset=NOW - 10)])
         s = ug.evaluate(self.paths, NOW)
         self.assertFalse(s["blocking"])
         self.assertTrue(s["windows"][0]["expired"])
 
     def test_window_resetting_exactly_now_is_expired(self):
+        ug.update_policy(self.paths, strict=False)
         self.write_log("a", [t3_event_line(NOW - 7200, five=0.99, five_reset=NOW)])
         self.assertFalse(ug.evaluate(self.paths, NOW)["blocking"])
 
@@ -192,10 +197,12 @@ class Evaluate(GuardTestCase):
         self.write_snapshot(NOW)
         self.assertIsNone(ug.read_snapshot(self.paths))
 
-    def test_no_data_allows(self):
+    def test_no_data_allows_only_with_strict_off(self):
+        ug.update_policy(self.paths, strict=False)
         s = ug.evaluate(self.paths, NOW)
         self.assertFalse(s["blocking"])
         self.assertIsNone(s["source"])
+        self.assertIsNotNone(s["data_issue"])  # still reported, just not enforced
 
 
 class Pause(GuardTestCase):
@@ -220,9 +227,53 @@ class Pause(GuardTestCase):
         self.assertTrue(s["blocking"])
         self.assertIn("timed pause", s["reasons"][0])
 
-    def test_open_ended_pause_allows_paid_credits(self):
+    def test_timed_pause_stops_full_window_without_overage_flag(self):
+        ug.set_pause(self.paths, NOW + 600)
+        for kw in ({"five": 1.0}, {"seven": 1.0}, {"five": 1.2}):
+            self.write_log("a", [t3_event_line(NOW - 5, **kw)])
+            s = ug.evaluate(self.paths, NOW)
+            self.assertFalse(s["using_overage"])
+            self.assertTrue(s["blocking"], kw)
+            self.assertIn("timed pause", s["reasons"][0])
+
+    def test_snapshot_exhaustion_does_not_claim_a_charge(self):
+        ug.set_pause(self.paths, NOW + 600)
+        self.write_snapshot(NOW, five=100, seven=10)
+        s = ug.evaluate(self.paths, NOW)
+        self.assertTrue(s["blocking"])
+        self.assertFalse(s["using_overage"])
+        self.assertIn("plan window exhausted", s["reasons"][0])
+
+    def test_timed_pause_ignores_expired_full_window(self):
+        ug.update_policy(self.paths, strict=False)  # strict would block the expired reading itself
+        ug.set_pause(self.paths, NOW + 600)
+        self.write_log("a", [t3_event_line(NOW - 5, five=1.0, five_reset=NOW - 1)])
+        s = ug.evaluate(self.paths, NOW)
+        self.assertFalse(s["blocking"])
+
+    def test_timed_pause_allows_just_below_full_window(self):
+        # 99.96% rounds to 100.0 in the report but is not exhausted: raw value decides.
+        ug.set_pause(self.paths, NOW + 600)
+        self.write_log("a", [t3_event_line(NOW - 5, five=0.9996, seven=0.995)])
+        s = ug.evaluate(self.paths, NOW)
+        self.assertEqual(s["windows"][0]["used_pct"], 100.0)
+        self.assertTrue(s["would_block"])
+        self.assertFalse(s["blocking"])
+
+    def test_off_allows_full_window_only_when_credits_are_allowed(self):
+        ug.set_pause(self.paths, None)
+        self.write_log("a", [t3_event_line(NOW - 5, five=1.0, seven=1.0)])
+        s = ug.evaluate(self.paths, NOW)
+        self.assertTrue(s["blocking"] and s["protection_blocking"])  # credits default to block
+        self.assertIn("Off doesn't allow paid credits", s["reasons"][0])
+        ug.update_policy(self.paths, credits_allowed=True)
+        self.assertFalse(ug.evaluate(self.paths, NOW)["blocking"])
+
+    def test_open_ended_pause_allows_paid_credits_only_when_credits_are_allowed(self):
         self.write_log("a", [t3_event_line(NOW - 5, five=1.0, overage=True, status="rejected")])
         ug.set_pause(self.paths, None)
+        self.assertTrue(ug.evaluate(self.paths, NOW)["blocking"])
+        ug.update_policy(self.paths, credits_allowed=True)
         self.assertFalse(ug.evaluate(self.paths, NOW)["blocking"])
 
     def test_legacy_disable_file_is_an_open_ended_pause(self):
@@ -340,13 +391,13 @@ class Subprocess(GuardTestCase):
     def test_hook_blocks_and_allows_on_every_interpreter(self):
         for python in self.interpreters():
             with self.subTest(python=python):
-                self.write_log("a", [t3_event_line(time.time() - 60, five=0.99,
-                                                   five_reset=time.time() + 3600)])
+                self.write_log("a", [t3_event_line(time.time() - 60, five=0.99, five_reset=time.time() + 3600,
+                                                   seven_reset=time.time() + 86400)])
                 r = self.run_script(python)
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertIs(json.loads(r.stdout)["continue"], False)
-                self.write_log("a", [t3_event_line(time.time() - 60, five=0.10,
-                                                   five_reset=time.time() + 3600)])
+                self.write_log("a", [t3_event_line(time.time() - 60, five=0.10, five_reset=time.time() + 3600,
+                                                   seven_reset=time.time() + 86400)])
                 r = self.run_script(python)
                 self.assertEqual((r.returncode, r.stdout), (0, ""), r.stderr)
 
@@ -366,8 +417,10 @@ class Subprocess(GuardTestCase):
         self.assertIs(json.loads(r.stdout)["continue"], False)
 
 
-class FailOpen(GuardTestCase):
-    def test_internal_error_allows_and_logs(self):
+class InternalError(GuardTestCase):
+    """An internal error fails closed in strict mode (the default) and open with --strict off."""
+
+    def crash(self):
         import io
         from unittest import mock
 
@@ -379,9 +432,23 @@ class FailOpen(GuardTestCase):
                 mock.patch.object(ug, "Paths", lambda: self.paths), \
                 mock.patch("sys.stdin", io.StringIO("{}")), mock.patch("sys.stdout", out):
             self.assertEqual(ug.main([]), 0)
-        self.assertEqual(out.getvalue(), "")
         with open(self.paths.log) as f:
             self.assertIn("kaboom", f.read())
+        return out.getvalue()
+
+    def test_strict_internal_error_blocks_and_logs(self):
+        out = json.loads(self.crash())
+        self.assertIs(out["continue"], False)
+        self.assertIn("--strict off", out["stopReason"])
+
+    def test_strict_off_internal_error_allows_and_logs(self):
+        ug.update_policy(self.paths, strict=False)
+        self.assertEqual(self.crash(), "")
+
+    def test_corrupt_policy_file_still_blocks_on_internal_error(self):
+        os.makedirs(self.paths.account_dir)
+        self.write_file(self.paths.policy, "{not json")
+        self.assertIs(json.loads(self.crash())["continue"], False)
 
 
 class Performance(GuardTestCase):

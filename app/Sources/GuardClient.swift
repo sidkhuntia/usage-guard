@@ -41,7 +41,6 @@ struct GuardClient: Sendable {
     func pause(seconds: Int) throws -> GuardStatus { try run(["--pause", String(seconds)]) }
     func pauseUntilReset() throws -> GuardStatus { try run(["--pause", "reset"]) }
     func resume() throws -> GuardStatus { try run(["--resume"]) }
-    func setThreshold(_ value: Int) throws -> GuardStatus { try run(["--threshold", String(value)]) }
 
     /// rule: "no-credits" | "exempt" with value "on"/"off", or "budget" with a dollar amount / "off".
     func setChatRule(_ sessionId: String, _ rule: String, _ value: String) throws -> GuardStatus {

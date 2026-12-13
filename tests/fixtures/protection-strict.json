@@ -1,0 +1,51 @@
+{
+ "version": 4,
+ "now": 1797195131.934301,
+ "provider": "claude",
+ "account_id": "default",
+ "threshold": 95.0,
+ "five_hour_threshold": 95.0,
+ "seven_day_threshold": 95.0,
+ "credits_allowed": false,
+ "strict": true,
+ "paused": false,
+ "paused_until": null,
+ "source": null,
+ "data_ts": null,
+ "data_issue": "No usage reading yet: the guard has nothing to verify",
+ "windows": [],
+ "using_overage": false,
+ "paid_usd": null,
+ "would_block": true,
+ "protection_blocking": true,
+ "blocking": true,
+ "reasons": [
+  "usage can't be verified (strict mode)"
+ ],
+ "resume_at": null,
+ "heartbeat": {
+  "ts": 1797195111.934301,
+  "event": "PreToolUse",
+  "session_id": null,
+  "cwd": null,
+  "decision": "block",
+  "scope": "global",
+  "source": null,
+  "test_override": false
+ },
+ "last_block": {
+  "ts": 1797195111.934301,
+  "event": "PreToolUse",
+  "session_id": null,
+  "cwd": null,
+  "decision": "block",
+  "scope": "global",
+  "source": null,
+  "test_override": false,
+  "reasons": [
+   "usage data unreliable: no usage reading available"
+  ],
+  "title": null
+ },
+ "sessions": []
+}

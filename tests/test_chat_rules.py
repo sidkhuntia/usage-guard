@@ -174,6 +174,20 @@ class Decisions(ChatCase):
         self.write_log("a", [t3_event_line(NOW - 20, five=0.10, seven=0.99)])
         self.assertTrue(self.blocked(self.run_hook()))
 
+    def test_no_credits_high_included_usage_without_paid_overage(self):
+        # Large estimated API cost on a subscription is not paid usage: no budget, windows below the limit, no overage.
+        self.set_rules(no_credits="on")
+        self.append(row("m1", 10 ** 8))
+        self.write_log("a", [t3_event_line(NOW - 20, five=0.50, seven=0.50, overage=False)])
+        self.assertEqual(self.run_hook(), "")
+        reply = json.loads(self.run_hook(event="UserPromptSubmit", prompt="!guard"))["reason"]
+        self.assertIn("est. API price, billing unknown", reply)
+        # At the included-window limit it stops, and the reason names the window, not paid overage or credits spent.
+        self.write_log("a", [t3_event_line(NOW - 10, five=0.98, seven=0.50, overage=False)])
+        reason = json.loads(self.run_hook())["stopReason"]
+        self.assertIn("5h window at 98%", reason)
+        self.assertNotIn("overage", reason)
+
     def test_no_credits_blocks_on_overage(self):
         self.set_rules(no_credits="on")
         self.write_log("a", [t3_event_line(NOW - 20, five=0.10, seven=0.10, overage=True)])
@@ -187,13 +201,16 @@ class Decisions(ChatCase):
         self.pause(None)
         self.assertTrue(self.blocked(self.run_hook()))
 
-    def test_no_credits_without_data_fails_open(self):
+    def test_no_credits_without_data_fails_open_only_with_strict_off(self):
         for f in os.listdir(self.logs):
             os.remove(os.path.join(self.logs, f))
         self.set_rules(no_credits="on")
+        self.assertTrue(self.blocked(self.run_hook()))  # strict (default): no reading, no go
+        ug.update_policy(self.paths, strict=False)
         self.assertEqual(self.run_hook(), "")
 
     def test_expired_window_does_not_block_no_credits(self):
+        ug.update_policy(self.paths, strict=False)  # strict would block the expired reading itself
         self.set_rules(no_credits="on")
         self.write_log("a", [t3_event_line(NOW - 20, five=0.99, seven=0.10, five_reset=NOW - 5)])
         self.assertEqual(self.run_hook(), "")
@@ -288,12 +305,11 @@ class Locking(ChatCase):
             if i == 6:
                 self.append("".join(row("n%d" % j, 100) for j in range(50)))
             procs.append(subprocess.Popen(
-                [sys.executable, GUARD], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env))
+                [sys.executable, GUARD], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, env=env))
             procs[-1].stdin.write(self.inp().encode())
             procs[-1].stdin.close()
         for p in procs:
             p.wait()
-            p.stdout.read()
             self.assertEqual(p.returncode, 0)
         self.run_hook()
         self.assertAlmostEqual(self.state()["meter"]["cost_usd"], dollars(100 * 100), places=6)

@@ -5,8 +5,16 @@ cd "$(dirname "$0")/.."
 APP="build/Usage Guard.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-swiftc -O -parse-as-library -swift-version 5 -target arm64-apple-macos14.0 \
+if [[ "${1:-}" == --universal ]]; then
+  for arch in arm64 x86_64; do
+    swiftc -O -parse-as-library -swift-version 5 -target "$arch-apple-macos14.0" \
+      -o "build/UsageGuard-$arch" app/Sources/*.swift
+  done
+  lipo -create build/UsageGuard-{arm64,x86_64} -output "$APP/Contents/MacOS/UsageGuard"
+else
+swiftc -O -parse-as-library -swift-version 5 -target "$(uname -m)-apple-macos14.0" \
   -o "$APP/Contents/MacOS/UsageGuard" app/Sources/*.swift
+fi
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -16,7 +24,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleDisplayName</key><string>Usage Guard</string>
   <key>CFBundleExecutable</key><string>UsageGuard</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.0</string>
+  <key>CFBundleShortVersionString</key><string>0.1.0</string>
   <key>CFBundleVersion</key><string>1</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
