@@ -47,9 +47,11 @@ With Xcode and the macOS command line tools installed, run `scripts/package.sh`.
 
 ### Waiting for usage data
 
-Strict protection defaults to on. A first launch, an idle session or a reset can leave the guard waiting for fresh data. Claude Code may supply usage fields only after an API response. Refreshing the panel rereads local data and cannot force a provider update.
+Strict protection defaults to on. A first launch, an idle session or a reset can leave the guard waiting for fresh data. Claude Code may supply usage fields only after an API response.
 
-Check the account and remaining allowance in Claude. Restart the client and check the status line. Readings older than 15 minutes are stale. For missing, stale or reset data, use `!guard refresh` in the affected chat to review the risk. If you accept possible charges, enter `!guard refresh confirm`, then send exactly `Reply OK` within 60 seconds. Only this one prompt can pass the data check. Tool calls and other chats stay protected. A different prompt cancels the permission. The guard refuses this exception for known stops, reader errors and chats with No credits enabled.
+**Check usage with Anthropic** (on by default) fills that gap. When local readings are missing, stale or more than five minutes old, the guard asks Anthropic's usage endpoint for the current five-hour and weekly percentages. It uses the sign-in Claude Code already keeps in the Keychain. The check is metadata only and spends no allowance. It never refreshes or stores the token, runs at most once a minute and backs off after failures. The endpoint is undocumented and may change, so the guard treats it as one more source; the panel shows the last error. Turn it off in Protection or with `--usage-api off`.
+
+If no source has data, check the account and remaining allowance in Claude. Restart the client and check the status line. Readings older than 15 minutes are stale. For missing, stale or reset data, use `!guard refresh` in the affected chat to review the risk. If you accept possible charges, enter `!guard refresh confirm`, then send exactly `Reply OK` within 60 seconds. Only this one prompt can pass the data check. Tool calls and other chats stay protected. A different prompt cancels the permission. The guard refuses this exception for known stops, reader errors and chats with No credits enabled.
 
 Check both readings before starting an unattended task. The refresh can consume allowance or credits and cannot guarantee a new reading. Turning off Strict mode relaxes the data check across all chats until you turn it back on.
 
@@ -64,6 +66,8 @@ Check both readings before starting an unattended task. The refresh can consume 
 | Pause or chat exemption | Skips the early percentage stops. Strict protection, credit blocking and chat-specific restrictions still apply. |
 | No credits for a chat | Adds a 98% stop for either window and blocks reported overage, even if paid credits are allowed globally. |
 | Estimated chat budget | Optionally stops at a token-based API price estimate, including subscription work and subagents. |
+| Wind-down notice | Within 10 points of a chat's five-hour stop, or 5 points of its weekly stop, Claude is asked to finish the current step, save its work and leave a note. Every prompt repeats it; tool runs hear it once per window. |
+| Settle | Hides a finished chat from the panel until it gets a new message. Its rules and estimated cost are kept. **Settle idle** hides every chat idle for over an hour that its own rules aren't stopping. |
 
 **Upgrading from an earlier build** — a legacy shared percentage supplies the initial thresholds. An indefinite pause or an exempt chat no longer grants permission to use paid credits. Review your choices after installation.
 
@@ -95,6 +99,9 @@ The installed CLI also works without the menu bar app.
     "$resources/run-python" "$guard" --threshold 90   # set both together
     "$resources/run-python" "$guard" --credits block
     "$resources/run-python" "$guard" --strict on
+    "$resources/run-python" "$guard" --usage-api off
+    "$resources/run-python" "$guard" --session SESSION_ID --settle
+    "$resources/run-python" "$guard" --settle-idle 3600
     "$resources/run-python" "$guard" --pause 1800
     "$resources/run-python" "$guard" --pause reset
     "$resources/run-python" "$guard" --resume

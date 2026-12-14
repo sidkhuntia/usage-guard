@@ -54,6 +54,16 @@ final class AppModel: ObservableObject {
         let args = GuardCommand.strict(on)
         apply { try $0.run(args) }
     }
+    func setUsageApi(_ on: Bool) {
+        let args = GuardCommand.usageApi(on)
+        apply { try $0.run(args) }
+    }
+    /// Hides a chat until its next message. Its rules and estimated cost are kept.
+    func settle(_ chat: GuardStatus.Chat) {
+        let args = GuardCommand.settle(chat.sessionId)
+        apply { try $0.run(args) }
+    }
+    func settleIdle() { apply { try $0.run(GuardCommand.settleIdle()) } }
     func setNoCredits(_ chat: GuardStatus.Chat, _ on: Bool) { setRule(chat, "no-credits", on ? "on" : "off") }
     func setExempt(_ chat: GuardStatus.Chat, _ on: Bool) { setRule(chat, "exempt", on ? "on" : "off") }
     func setBudget(_ chat: GuardStatus.Chat, usd: Double?) {

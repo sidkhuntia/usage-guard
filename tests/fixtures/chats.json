@@ -1,6 +1,6 @@
 {
  "version": 4,
- "now": 1797195131.934301,
+ "now": 1797244125.455919,
  "provider": "claude",
  "account_id": "default",
  "threshold": 95.0,
@@ -8,18 +8,21 @@
  "seven_day_threshold": 95.0,
  "credits_allowed": false,
  "strict": true,
+ "usage_api": true,
+ "usage_api_error": null,
  "paused": false,
  "paused_until": null,
  "source": "t3",
- "data_ts": 1797195036.0,
+ "data_ts": 1797244030.0,
  "data_issue": null,
+ "refresh_available": false,
  "windows": [
   {
    "name": "five_hour",
    "label": "5h",
    "used_pct": 62.0,
    "threshold": 95.0,
-   "resets_at": 1797201431.934301,
+   "resets_at": 1797250425.455919,
    "expired": false
   },
   {
@@ -27,7 +30,7 @@
    "label": "7d",
    "used_pct": 41.0,
    "threshold": 95.0,
-   "resets_at": 1797385131.934301,
+   "resets_at": 1797434125.455919,
    "expired": false
   }
  ],
@@ -39,7 +42,7 @@
  "reasons": [],
  "resume_at": null,
  "heartbeat": {
-  "ts": 1797195111.934301,
+  "ts": 1797244105.455919,
   "event": "PreToolUse",
   "session_id": null,
   "cwd": null,
@@ -62,8 +65,8 @@
     "budget_usd": 5.0,
     "exempt": false
    },
-   "first_seen": 1797194501.934301,
-   "last_seen": 1797195101.934301,
+   "first_seen": 1797243495.455919,
+   "last_seen": 1797244095.455919,
    "blocked": false,
    "block_reason": null
   },
@@ -79,8 +82,8 @@
     "budget_usd": null,
     "exempt": false
    },
-   "first_seen": 1797193631.934301,
-   "last_seen": 1797194231.934301,
+   "first_seen": 1797242625.455919,
+   "last_seen": 1797243225.455919,
    "blocked": false,
    "block_reason": null
   },
@@ -96,8 +99,8 @@
     "budget_usd": 10.0,
     "exempt": true
    },
-   "first_seen": 1797187331.934301,
-   "last_seen": 1797187931.934301,
+   "first_seen": 1797236325.455919,
+   "last_seen": 1797236925.455919,
    "blocked": true,
    "block_reason": "chat budget reached: est. $12.80 / $10.00"
   },
@@ -113,8 +116,8 @@
     "budget_usd": null,
     "exempt": false
    },
-   "first_seen": 1797021731.934301,
-   "last_seen": 1797022331.934301,
+   "first_seen": 1797070725.455919,
+   "last_seen": 1797071325.455919,
    "blocked": false,
    "block_reason": null
   }

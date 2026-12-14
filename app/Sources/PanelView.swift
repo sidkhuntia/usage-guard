@@ -193,6 +193,16 @@ struct PanelView: View {
                 if on { model.setStrict(true); pending = nil } else { pending = .disableStrict }
             }
             if let p = pending, !s.legacyContract { confirmCard(p) }
+            if let on = s.usageApi {
+                protectionRow(
+                    title: "Check usage with Anthropic",
+                    detail: !on ? "Off: only the terminal status line and T3 Code report usage."
+                        : s.usageApiError.map { "Last check failed: \($0)." }
+                        ?? "Uses your Claude Code sign-in when local usage is stale.",
+                    warn: on && s.usageApiError != nil,
+                    isOn: on, enabled: true
+                ) { model.setUsageApi($0) }
+            }
             HStack(alignment: .firstTextBaseline) {
                 Text("Paid credits spent").font(.callout)
                 Spacer()
@@ -298,8 +308,15 @@ struct PanelView: View {
             HStack {
                 Text("Chats").font(.callout.weight(.semibold))
                 Spacer()
-                Text("One chat each · est. API prices").font(.callout).foregroundStyle(.secondary)
+                let idle = s.idleChats.count
+                if idle > 0 {
+                    Button("Settle idle (\(idle))") { model.settleIdle() }
+                        .buttonStyle(.borderless).controlSize(.small)
+                        .help("Hide chats idle for over an hour. A chat comes back when it gets a new message.")
+                }
             }
+            Text("Est. API prices, one chat each. Settled chats return on their next message.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(s.sessions) { chat in
                     ChatRow(chat: chat, now: s.now, model: model)
@@ -477,8 +494,15 @@ struct ChatRow: View {
                     .help("Estimated API-price cost from token counts. Not what you paid; actual charges are unknown.")
                     .accessibilityLabel("Estimated API cost \(Fmt.money(chat.costUsd))")
             }
-            Text(detail).font(.callout).foregroundStyle(chat.blocked ? Color.red : Color.secondary)
-                .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            HStack(alignment: .firstTextBaseline) {
+                Text(detail).font(.callout).foregroundStyle(chat.blocked ? Color.red : Color.secondary)
+                    .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 6)
+                Button("Settle") { model.settle(chat) }
+                    .buttonStyle(.borderless).controlSize(.small).font(.callout)
+                    .help("Hide this chat until it gets a new message. Its rules and cost are kept.")
+                    .accessibilityLabel("Settle \(chat.displayName)")
+            }
             HStack(spacing: 8) {
                 chip("No credits", on: chat.rules.noCredits) { model.setNoCredits(chat, !chat.rules.noCredits) }
                     .help("Stop this chat at 98% of either window, even when early stops are paused or off")

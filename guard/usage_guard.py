@@ -9,6 +9,17 @@ when the reading is missing/partial/stale/invalid, prints {"continue": false, ..
 Usage sources, freshest wins:
   t3          T3 Code provider logs: the SDK's `rate_limit_event`.
   statusline  ~/.claude/usage-guard/snapshot.json, written by the statusline.
+  usage_api   ~/.claude/usage-guard/usage_api.json, fetched from Anthropic's OAuth usage endpoint
+              with Claude Code's own sign-in when the local readings are missing, stale or older than
+              USAGE_API_FRESH_SECONDS. It reads the token, never refreshes or stores it. `--usage-api off`
+              turns it off.
+
+Wind-down: while a window is within WIND_DOWN_MARGIN points of the level that will stop a chat,
+UserPromptSubmit (every prompt) and PostToolBatch (once per window per chat) add context asking
+Claude to wrap up before the stop.
+
+Settled chats: `--session SID --settle` or `--settle-idle [SECONDS]` hide chats from --status until
+their next hook event. Rules and estimated cost are kept.
 
 CLI (used by the menu bar app):
   --status                 print the current state as JSON
@@ -21,9 +32,12 @@ CLI (used by the menu bar app):
   --credits allow|block    may Claude spend paid credits? (default block)
   --strict on|off          block when usage data is missing/partial/stale/invalid/expired
                            or the guard hits an internal error (default on)
+  --usage-api on|off       fetch usage from Anthropic when local readings are stale (default on)
                            (policy flags can be combined in one call)
   --session SID --set no_credits on|off | budget N|off | exempt on|off | clear
                            per-chat rules (see below)
+  --session SID --settle   hide a chat from --status until it is active again
+  --settle-idle [SECONDS]  settle every chat idle for SECONDS (default 3600) that isn't stopped
 
 Per-chat rules, stored in ~/.claude/usage-guard/sessions/<session_id>.json and set from
 inside a chat with `!guard ...` (see HELP_TEXT) or from the app:
@@ -53,8 +67,16 @@ import json
 import os
 import re
 import shlex
+import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
+
+try:
+    import pwd
+except ImportError:
+    pwd = None
 
 try:
     import fcntl
@@ -78,6 +100,17 @@ TAIL_BYTES = 4 * 1024 * 1024
 MAX_LOG_FILES = 6
 EVENT_MARK = b'"payload":{"type":"rate_limit_event"'
 LABELS = {"five_hour": "5h", "seven_day": "7d"}
+USAGE_API_URL = "https://api.anthropic.com/api/oauth/usage"
+USAGE_API_BETA = "oauth-2025-04-20"
+USAGE_API_FRESH_SECONDS = 5 * 60   # fetch when the freshest reading is older than this
+USAGE_API_RETRY_SECONDS = 60       # minimum gap between fetch attempts
+USAGE_API_BACKOFF_MAX = 15 * 60    # failures back off exponentially up to this
+USAGE_API_TIMEOUT = 4.0
+KEYCHAIN_SERVICE = "Claude Code-credentials"
+# Points below a chat's stop level where Claude is asked to wind down. The 7-day window moves
+# slowly, so its band is narrower to avoid nagging for days.
+WIND_DOWN_MARGIN = {"five_hour": 10.0, "seven_day": 5.0}
+SETTLE_IDLE_SECONDS = 3600
 
 
 class Paths(object):
@@ -86,6 +119,10 @@ class Paths(object):
         self.home = home
         self.dir = os.path.join(home, ".claude", "usage-guard")
         self.snapshot = os.path.join(self.dir, "snapshot.json")
+        self.usage_api = os.path.join(self.dir, "usage_api.json")
+        self.usage_api_state = os.path.join(self.dir, "usage_api_state.json")
+        self.usage_api_lock = os.path.join(self.dir, "usage_api.lock")
+        self.credentials = os.path.join(home, ".claude", ".credentials.json")
         self.threshold = os.path.join(self.dir, "threshold")  # legacy: seeds the policy when it has none
         self.account_dir = os.path.join(self.dir, "providers", PROVIDER, "accounts", ACCOUNT_ID)
         self.policy = os.path.join(self.account_dir, "policy.json")
@@ -225,14 +262,24 @@ def read_t3(paths):
 
 
 def read_snapshot(paths):
-    """The statusline snapshot, None when there is none. A snapshot that exists but is
-    unreadable comes back as an invalid reading (ts 0, so any valid reading outranks it)."""
-    if not os.path.exists(paths.snapshot):
+    """The statusline snapshot, None when there is none."""
+    return read_cached(paths.snapshot, "statusline", "statusline snapshot")
+
+
+def read_usage_api(paths):
+    """The last reading fetched from Anthropic's usage endpoint, None when there is none."""
+    return read_cached(paths.usage_api, "usage_api", "usage API reading")
+
+
+def read_cached(path, source, label):
+    """A cached {ts, five_hour: {used_percentage, resets_at}, ...} reading. A file that exists but
+    is unreadable comes back as an invalid reading (ts 0, so any valid reading outranks it)."""
+    if not os.path.exists(path):
         return None
-    snap = read_json(paths.snapshot)
+    snap = read_json(path)
     if not isinstance(snap, dict):
-        return {"source": "statusline", "ts": 0.0, "windows": {}, "using_overage": False,
-                "invalid": [(None, "statusline snapshot is unreadable")]}
+        return {"source": source, "ts": 0.0, "windows": {}, "using_overage": False,
+                "invalid": [(None, "%s is unreadable" % label)]}
     windows, invalid = {}, []
     for name in REQUIRED_WINDOWS:
         w = snap.get(name)
@@ -249,17 +296,18 @@ def read_snapshot(paths):
     ts = finite_number(snap.get("ts") or 0)
     if ts is None:
         ts = 0.0
-        invalid.append((None, "statusline snapshot has an invalid timestamp"))
+        invalid.append((None, "%s has an invalid timestamp" % label))
     if not windows and not invalid:
         return None
-    return {"source": "statusline", "ts": ts, "windows": windows, "using_overage": False,
+    return {"source": source, "ts": ts, "windows": windows, "using_overage": False,
             "invalid": invalid}
 
 
 def load_reading(paths, now):
     """(freshest usable reading or None, [problems with reading the sources]). Never raises."""
     readings, problems = [], []
-    for label, reader in (("T3 logs", read_t3), ("statusline snapshot", read_snapshot)):
+    for label, reader in (("T3 logs", read_t3), ("statusline snapshot", read_snapshot),
+                          ("usage API reading", read_usage_api)):
         try:
             r = reader(paths)
         except Exception as e:  # a crashing reader must not look like "all clear"
@@ -303,6 +351,149 @@ def reading_issues(reading, problems, now):
     return issues
 
 
+# ---------------------------------------------------------------- usage API
+
+class UsageApiError(Exception):
+    pass
+
+
+def iso_any_to_epoch(s):
+    """Epoch seconds from an ISO 8601 time with optional fraction and Z / ±HH:MM offset."""
+    m = re.match(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.\d+)?(Z|[+-]\d\d:?\d\d)?$", s.strip())
+    if not m:
+        raise ValueError("bad time: %r" % s)
+    epoch = float(calendar.timegm(time.strptime(m.group(1), "%Y-%m-%dT%H:%M:%S")))
+    tz = m.group(2)
+    if tz and tz != "Z":
+        digits = tz[1:].replace(":", "")
+        offset = int(digits[:2]) * 3600 + int(digits[2:]) * 60
+        epoch -= offset if tz[0] == "+" else -offset
+    return epoch
+
+
+def is_login_home(paths):
+    """True when paths.home is the account's real home, so its login Keychain belongs to it.
+    Tests and installs under a temporary HOME never touch the Keychain."""
+    if pwd is None:
+        return False
+    try:
+        return os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir) == os.path.realpath(paths.home)
+    except (KeyError, OSError):
+        return False
+
+
+def read_oauth_token(paths, now):
+    """Claude Code's access token: ~/.claude/.credentials.json, else the macOS Keychain item Claude
+    Code writes. Never refreshed here, since rotating it could sign Claude Code out."""
+    creds = read_json(paths.credentials)
+    if not isinstance(creds, dict) and sys.platform == "darwin" and is_login_home(paths):
+        try:
+            out = subprocess.run(["/usr/bin/security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-w"],
+                                 stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=3)
+        except (OSError, subprocess.SubprocessError):
+            raise UsageApiError("could not read the Claude Code sign-in from the Keychain")
+        if out.returncode == 0:
+            try:
+                creds = json.loads(out.stdout)
+            except ValueError:
+                creds = None
+    oauth = creds.get("claudeAiOauth") if isinstance(creds, dict) else None
+    token = oauth.get("accessToken") if isinstance(oauth, dict) else None
+    if not isinstance(token, str) or not token:
+        raise UsageApiError("no Claude Code sign-in found")
+    expires = finite_number(oauth.get("expiresAt"))
+    if expires and expires / 1000.0 <= now + 60:
+        raise UsageApiError("Claude Code sign-in has expired; Claude Code renews it on its next request")
+    return token
+
+
+def parse_usage_api(body, now):
+    """The usage endpoint's JSON -> a cached reading like snapshot.json."""
+    if not isinstance(body, dict) or not any(k in body for k in REQUIRED_WINDOWS):
+        raise UsageApiError("unexpected usage API response")
+    out = {"ts": now}
+    for name in REQUIRED_WINDOWS:
+        w = body.get(name)
+        if not isinstance(w, dict):
+            continue
+        pct = finite_number(w.get("utilization_precise"))
+        if pct is None:
+            pct = finite_number(w.get("utilization"))
+        if pct is None:
+            continue
+        resets = None
+        if isinstance(w.get("resets_at"), str):
+            try:
+                resets = iso_any_to_epoch(w["resets_at"])
+            except ValueError:
+                resets = None
+        elif pct == 0:
+            # No window running yet: the next one starts with the next request, so it can't reset sooner.
+            resets = now + (5 * 3600 if name == "five_hour" else 7 * 86400)
+        out[name] = {"used_percentage": pct, "resets_at": resets}
+    return out
+
+
+def fetch_usage_api(token):
+    req = urllib.request.Request(USAGE_API_URL, headers={
+        "Authorization": "Bearer " + token, "anthropic-beta": USAGE_API_BETA,
+        "Accept": "application/json", "User-Agent": "usage-guard"})
+    try:
+        with urllib.request.urlopen(req, timeout=USAGE_API_TIMEOUT) as r:
+            return json.loads(r.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        raise UsageApiError("usage API returned HTTP %d" % e.code)
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        raise UsageApiError("usage API unreachable (%s)" % type(e).__name__)
+
+
+def usage_api_wait(state):
+    """Seconds to leave between attempts, doubling with each consecutive failure."""
+    failures = state.get("failures") if isinstance(state.get("failures"), int) else 0
+    return min(USAGE_API_BACKOFF_MAX, USAGE_API_RETRY_SECONDS * 2 ** min(failures, 10))
+
+
+def usage_api_state(paths):
+    st = read_json(paths.usage_api_state)
+    return st if isinstance(st, dict) else {}
+
+
+def refresh_usage_api(paths, now, fetch=None):
+    """Fetch a fresh reading into usage_api.json, at most once per retry gap across all hooks
+    and the app. Returns True when a new reading was written. Never raises."""
+    fetch = fetch or (lambda: fetch_usage_api(read_oauth_token(paths, now)))
+    try:
+        _ensure_dir(paths)
+        with file_lock(paths.usage_api_lock, USAGE_API_TIMEOUT + 1) as held:
+            if not held:
+                return False
+            state = usage_api_state(paths)  # re-read under the lock: another hook may have just fetched
+            last = finite_number(state.get("last_attempt")) or 0.0
+            if 0 <= now - last < usage_api_wait(state):
+                return False
+            try:
+                reading = parse_usage_api(fetch(), now)
+            except UsageApiError as e:
+                failures = (state.get("failures") if isinstance(state.get("failures"), int) else 0) + 1
+                if state.get("error") != str(e):
+                    log(paths, "usage API: %s" % e)
+                write_json_atomic(paths.usage_api_state, {"last_attempt": now, "failures": failures, "error": str(e)})
+                return False
+            write_json_atomic(paths.usage_api, reading)
+            write_json_atomic(paths.usage_api_state, {"last_attempt": now, "failures": 0, "error": None})
+            if state.get("error"):
+                log(paths, "usage API: working again")
+            return True
+    except Exception as e:  # never let the optional source break the guard
+        log(paths, "usage API error: %r" % (e,))
+        return False
+
+
+def wants_usage_api(reading, problems, now):
+    return bool(reading is None or reading_issues(reading, problems, now)
+                or now - reading["ts"] > USAGE_API_FRESH_SECONDS)
+
+
 # ---------------------------------------------------------------- settings
 
 def valid_percent(value):
@@ -334,6 +525,7 @@ def load_policy(paths):
         "seven_day_threshold": valid_percent(stored.get("seven_day_threshold")) or legacy,
         "credits_allowed": stored.get("credits_allowed") is True,
         "strict": stored.get("strict") is not False,
+        "usage_api": stored.get("usage_api") is not False,
     }
 
 
@@ -341,11 +533,11 @@ def save_policy(paths, policy):
     os.makedirs(paths.account_dir, exist_ok=True)
     out = {"version": 1, "provider": PROVIDER, "account_id": ACCOUNT_ID}
     out.update((k, policy[k]) for k in ("five_hour_threshold", "seven_day_threshold",
-                                        "credits_allowed", "strict"))
+                                        "credits_allowed", "strict", "usage_api"))
     write_json_atomic(paths.policy, out)
 
 
-def update_policy(paths, five_hour=None, seven_day=None, credits_allowed=None, strict=None):
+def update_policy(paths, five_hour=None, seven_day=None, credits_allowed=None, strict=None, usage_api=None):
     """Validate every given field, then write them all (or none). Raises ValueError."""
     policy = load_policy(paths)
     for key, value in (("five_hour_threshold", five_hour), ("seven_day_threshold", seven_day)):
@@ -358,6 +550,8 @@ def update_policy(paths, five_hour=None, seven_day=None, credits_allowed=None, s
         policy["credits_allowed"] = bool(credits_allowed)
     if strict is not None:
         policy["strict"] = bool(strict)
+    if usage_api is not None:
+        policy["usage_api"] = bool(usage_api)
     save_policy(paths, policy)
     return policy
 
@@ -456,6 +650,9 @@ def _evaluate(paths, now, override, failure):
         reading, problems = None, [failure]
     else:
         reading, problems = load_reading(paths, now)
+        if policy["usage_api"] and not override and wants_usage_api(reading, problems, now):
+            refresh_usage_api(paths, now)
+            reading, problems = load_reading(paths, now)  # also picks up a concurrent hook's fetch
     issues = reading_issues(reading, problems, now)
     data_issue = "; ".join(issues) if issues else None
     data_stop = bool(issues) and strict
@@ -507,6 +704,8 @@ def _evaluate(paths, now, override, failure):
         "seven_day_threshold": seven_limit,
         "credits_allowed": credits_allowed,
         "strict": strict,
+        "usage_api": policy["usage_api"],
+        "usage_api_error": usage_api_state(paths).get("error") if policy["usage_api"] else None,
         "paused": paused,
         "paused_until": paused_until,
         "source": reading["source"] if reading else None,
@@ -692,17 +891,25 @@ def save_session(paths, st):
         pass
 
 
-@contextlib.contextmanager
 def session_lock(paths, sid):
     """Exclusive per-chat lock (parallel tool calls run hooks concurrently).
     Yields True when held, False after LOCK_WAIT_SECONDS (callers then skip writes)."""
+    try:
+        os.makedirs(paths.sessions, exist_ok=True)
+    except OSError:
+        pass
+    return file_lock(os.path.join(paths.sessions, sid + ".lock"), LOCK_WAIT_SECONDS)
+
+
+@contextlib.contextmanager
+def file_lock(path, wait):
+    """Exclusive lock on `path`. Yields True when held, False after `wait` seconds."""
     f = None
     held = False
     try:
         if fcntl is not None:
-            os.makedirs(paths.sessions, exist_ok=True)
-            f = open(os.path.join(paths.sessions, sid + ".lock"), "a")
-            deadline = time.time() + LOCK_WAIT_SECONDS
+            f = open(path, "a")
+            deadline = time.time() + wait
             while True:
                 try:
                     fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -799,6 +1006,7 @@ def update_meter(paths, st, now):
 
 def fill_identity(st, hook_input, now):
     st["last_seen"] = now
+    st.pop("settled_at", None)  # any activity brings a settled chat back
     for key in ("cwd", "transcript_path"):
         if hook_input.get(key) and isinstance(hook_input[key], str):
             st[key] = hook_input[key]
@@ -850,6 +1058,63 @@ def chat_block_reason(paths, st, status, override=None):
         if status["using_overage"]:
             return "no-credits: already using overage / usage credits"
     return None
+
+
+def chat_stop_level(paths, st, status, name):
+    """Lowest usage % of window `name` at which this chat will be stopped, or None if nothing will."""
+    levels = []
+    if not status["paused"] and not st["rules"]["exempt"]:
+        levels.append(window_limit(name, status["five_hour_threshold"], status["seven_day_threshold"]))
+    if st["rules"]["no_credits"]:
+        levels.append(get_no_credit_threshold(paths))
+    if not status["credits_allowed"]:
+        levels.append(100.0)
+    return min(levels) if levels else None
+
+
+def wind_down_windows(paths, st, status):
+    """Live windows within their wind-down margin of this chat's stop level, as (window, stop)."""
+    near = []
+    for w in status["windows"]:
+        margin = WIND_DOWN_MARGIN.get(w["name"])
+        if margin is None or w["expired"]:
+            continue
+        stop = chat_stop_level(paths, st, status, w["name"])
+        if stop is not None and stop - margin <= w["used_pct"] < stop:
+            near.append((w, stop))
+    return near
+
+
+def wind_down_text(near, now):
+    parts = []
+    for w, stop in near:
+        reset = " (resets in %s)" % fmt_span(w["resets_at"] - now) if w["resets_at"] else ""
+        parts.append("the %s window is at %.0f%% and this chat stops at %.0f%%%s" % (
+            w["label"], w["used_pct"], stop, reset))
+    return ("Usage guard: %s. Wind down before the stop: finish the current step, don't start large new "
+            "work, save or commit what's done, and leave a short note of what remains." % "; ".join(parts))
+
+
+def wind_down_notice(paths, st, status, event, now):
+    """Context to add for this hook event, or None. Marks windows so tool batches mention each
+    window once per chat; every user prompt repeats it."""
+    if event not in ("UserPromptSubmit", "PostToolBatch"):
+        return None
+    near = wind_down_windows(paths, st, status)
+    if not near:
+        return None
+    marks = st.get("wind_down") if isinstance(st.get("wind_down"), dict) else {}
+    new = [(w, stop) for w, stop in near if marks.get(w["name"]) != (w["resets_at"] or 0)]
+    for w, _ in new:
+        marks[w["name"]] = w["resets_at"] or 0
+    st["wind_down"] = marks
+    if event == "PostToolBatch" and not new:
+        return None
+    system = None
+    if new:
+        system = "Usage guard: %s. Claude was asked to wind down." % ", ".join(
+            "%s at %.0f%% (stop %.0f%%)" % (w["label"], w["used_pct"], stop) for w, stop in new)
+    return {"context": wind_down_text(near, now), "system": system}
 
 
 # ---------------------------------------------------------------- !guard commands
@@ -987,10 +1252,11 @@ def chat_block_message(reason):
 
 
 def chat_step(paths, hook_input, status, now):
-    """Per-chat part of the hook. Returns state, command reply and whether a refresh was consumed."""
+    """Per-chat part of the hook. Returns state, command reply, whether a refresh was consumed
+    and any wind-down notice."""
     sid = hook_input.get("session_id")
     if not valid_session_id(sid):
-        return None, None, False
+        return None, None, False, None
     prompt = hook_input.get("prompt") if hook_input.get("hook_event_name") == "UserPromptSubmit" else None
     command = isinstance(prompt, str) and is_guard_command(prompt)
     with session_lock(paths, sid) as held:
@@ -1006,11 +1272,14 @@ def chat_step(paths, hook_input, status, now):
             until = st.pop("refresh_until")
             refresh = (prompt.strip() == "Reply OK" and now < until <= now + 60
                        and status.get("refresh_available") and not st["rules"]["no_credits"])
+        notice = None
         if command:
             if held:
                 reply = handle_command(prompt, st, status)
             else:
                 reply = "Usage guard: busy, try again in a moment."
+        elif not refresh:
+            notice = wind_down_notice(paths, st, status, hook_input.get("hook_event_name"), now)
         changed = fresh or now - prev_seen >= 30 \
             or before != json.dumps(dict(st, last_seen=0), sort_keys=True)
         if held and changed:
@@ -1019,7 +1288,7 @@ def chat_step(paths, hook_input, status, now):
                 write_json_atomic(session_path(paths, sid), st)
             else:
                 save_session(paths, st)
-    return st, reply, refresh
+    return st, reply, refresh, notice
 
 
 def run_hook(paths, stdin_text, now=None):
@@ -1033,9 +1302,9 @@ def run_hook(paths, stdin_text, now=None):
         hook_input = {}
     override = active_override(paths, hook_input, now)
     status = evaluate(paths, now, override)
-    st, reply, refresh = None, None, False
+    st, reply, refresh, notice = None, None, False, None
     try:
-        st, reply, refresh = chat_step(paths, hook_input, status, now)
+        st, reply, refresh, notice = chat_step(paths, hook_input, status, now)
     except Exception as e:
         log(paths, "chat error: %r" % (e,))
         if status["strict"]:
@@ -1067,6 +1336,12 @@ def run_hook(paths, stdin_text, now=None):
         pass
     if reply is not None:  # the prompt is erased: it never reaches the model
         return json.dumps({"decision": "block", "reason": reply})
+    if decision in ("allow", "allow-paused") and notice:
+        out = {"hookSpecificOutput": {"hookEventName": hook_input.get("hook_event_name"),
+                                      "additionalContext": notice["context"]}}
+        if notice["system"]:
+            out["systemMessage"] = notice["system"]
+        return json.dumps(out)
     if decision != "block":
         return ""
     reasons = [chat_reason] if scope == "chat" else status["reasons"]
@@ -1097,6 +1372,8 @@ def list_sessions(paths, status, now):
         st = read_json(path)
         if not valid_session_id(sid) or not isinstance(st, dict) or not isinstance(st.get("last_seen"), (int, float)):
             continue
+        if st.get("settled_at"):
+            continue
         if st["last_seen"] >= now - SESSION_LIST_DAYS * 86400:
             found.append((st["last_seen"], sid))
     found.sort(reverse=True)
@@ -1115,15 +1392,38 @@ def list_sessions(paths, status, now):
     return out
 
 
+def settle_session(paths, sid, now):
+    """Hide a chat from --status until its next hook event. Returns False if the guard never saw it."""
+    with session_lock(paths, sid):
+        if not os.path.exists(session_path(paths, sid)):
+            return False
+        st = load_session(paths, sid, now)
+        st["settled_at"] = now
+        save_session(paths, st)
+    return True
+
+
+def settle_idle(paths, now, idle_seconds=SETTLE_IDLE_SECONDS):
+    """Settle every listed chat idle for idle_seconds that its own rules aren't stopping. Returns the count."""
+    status = evaluate(paths, now)
+    settled = 0
+    for chat in list_sessions(paths, status, now):
+        if chat["blocked"] or (chat["last_seen"] or now) > now - idle_seconds:
+            continue
+        if settle_session(paths, chat["session_id"], now):
+            settled += 1
+    return settled
+
+
 def full_status(paths, now):
     status = evaluate(paths, now)
     status["sessions"] = list_sessions(paths, status, now)
     return status
 
 
-POLICY_FLAGS = ("--five-hour", "--seven-day", "--threshold", "--credits", "--strict")
+POLICY_FLAGS = ("--five-hour", "--seven-day", "--threshold", "--credits", "--strict", "--usage-api")
 POLICY_USAGE = ("usage: [--five-hour N] [--seven-day N] [--threshold N] "
-                "[--credits allow|block] [--strict on|off]")
+                "[--credits allow|block] [--strict on|off] [--usage-api on|off]")
 
 
 def parse_policy_args(argv):
@@ -1143,11 +1443,11 @@ def parse_policy_args(argv):
             if value not in ("allow", "block"):
                 raise ValueError("--credits needs allow or block")
             changes["credits_allowed"] = value == "allow"
-        elif flag == "--strict":
+        elif flag in ("--strict", "--usage-api"):
             on = parse_toggle([value], False)
             if on is None:
-                raise ValueError("--strict needs on or off")
-            changes["strict"] = on
+                raise ValueError("%s needs on or off" % flag)
+            changes[flag[2:].replace("-", "_")] = on
         else:
             raise ValueError(POLICY_USAGE)
     return changes
@@ -1157,6 +1457,20 @@ def run_cli(paths, argv, now=None):
     now = time.time() if now is None else now
     cmd = argv[0]
     if cmd == "--status":
+        return json.dumps(full_status(paths, now))
+    if cmd == "--settle-idle":
+        try:
+            idle = float(argv[1]) if len(argv) > 1 else SETTLE_IDLE_SECONDS
+        except ValueError:
+            raise SystemExit("usage: --settle-idle [SECONDS]")
+        if not idle >= 0:
+            raise SystemExit("usage: --settle-idle [SECONDS]")
+        log(paths, "SETTLE idle>%ds: %d chat(s)" % (idle, settle_idle(paths, now, idle)))
+        return json.dumps(full_status(paths, now))
+    if cmd == "--session" and len(argv) == 3 and argv[2] == "--settle":
+        if not valid_session_id(argv[1]) or not settle_session(paths, argv[1], now):
+            raise SystemExit("unknown chat: %s" % argv[1])
+        log(paths, "SETTLE %s" % argv[1])
         return json.dumps(full_status(paths, now))
     if cmd == "--session":
         if len(argv) < 3 or argv[2] != "--set" or not valid_session_id(argv[1]):

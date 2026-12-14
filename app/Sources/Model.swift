@@ -17,6 +17,9 @@ enum GuardCommand {
     }
     static func credits(allowed: Bool) -> [String] { ["--credits", allowed ? "allow" : "block"] }
     static func strict(_ on: Bool) -> [String] { ["--strict", on ? "on" : "off"] }
+    static func usageApi(_ on: Bool) -> [String] { ["--usage-api", on ? "on" : "off"] }
+    static func settle(_ sessionId: String) -> [String] { ["--session", sessionId, "--settle"] }
+    static func settleIdle(seconds: Int = GuardStatus.settleIdleSeconds) -> [String] { ["--settle-idle", String(seconds)] }
 }
 
 /// Mirrors `usage_guard.py --status`. Pure data + formatting, no UI.
@@ -109,6 +112,8 @@ struct GuardStatus: Codable, Equatable {
     let sevenDayThreshold: Double
     let creditsAllowed: Bool       // false = paid credits blocked (default)
     let strict: Bool               // true = stop when usage can't be verified (default)
+    let usageApi: Bool?            // nil = older guard without the Anthropic usage check
+    let usageApiError: String?     // why the last usage check failed, else nil
     let dataIssue: String?         // human text when usage can't be read, else nil
     let protectionBlocking: Bool   // the current stop comes from strict or credit protection
     let paidUsd: Double?           // null = the amount actually charged is unknown
@@ -132,6 +137,8 @@ struct GuardStatus: Codable, Equatable {
     enum CodingKeys: String, CodingKey {
         case version, now, threshold, paused, source, windows, blocking, reasons, heartbeat, sessions
         case strict, provider
+        case usageApi = "usage_api"
+        case usageApiError = "usage_api_error"
         case fiveHourThreshold = "five_hour_threshold"
         case sevenDayThreshold = "seven_day_threshold"
         case creditsAllowed = "credits_allowed"
@@ -161,6 +168,8 @@ struct GuardStatus: Codable, Equatable {
         let strictField = try c.decodeIfPresent(Bool.self, forKey: .strict)
         creditsAllowed = credits ?? false
         strict = strictField ?? true
+        usageApi = try c.decodeIfPresent(Bool.self, forKey: .usageApi)
+        usageApiError = try c.decodeIfPresent(String.self, forKey: .usageApiError)
         legacyContract = five == nil || seven == nil || credits == nil || strictField == nil
         dataIssue = try c.decodeIfPresent(String.self, forKey: .dataIssue)
         paidUsd = try c.decodeIfPresent(Double.self, forKey: .paidUsd)
@@ -246,6 +255,7 @@ extension GuardStatus {
         switch source {
         case "t3": return "T3 Code"
         case "statusline": return "Claude Code terminal"
+        case "usage_api": return "Anthropic usage check"
         default: return "no data yet"
         }
     }
@@ -275,6 +285,14 @@ extension GuardStatus {
 
     /// Chats stopped by their own rules right now.
     var blockedChats: [Chat] { sessions.filter(\.blocked) }
+
+    /// Idle time after which "Settle idle" hides a chat. Matches the guard's default.
+    static let settleIdleSeconds = 3600
+
+    /// Chats "Settle idle" would hide: idle for an hour and not stopped by their own rules.
+    var idleChats: [Chat] {
+        sessions.filter { !$0.blocked && ($0.lastSeen.map { now - $0 >= Double(Self.settleIdleSeconds) } ?? false) }
+    }
 
     /// What the guard still enforces while early stops are paused or off.
     var protectionSummary: String {
@@ -324,6 +342,9 @@ extension GuardStatus {
             steps.append("First use: Claude may need one response to report usage.")
         } else if !windows.isEmpty && !hasLiveReading {
             steps.append("The last window has reset, so the old reading no longer counts.")
+        }
+        if let e = usageApiError, usageApi == true {
+            steps.append("Anthropic usage check failed: \(e).")
         }
         if strict && !legacyContract {
             steps.append("Check your allowance. Type !guard refresh in the chat for a one-prompt update with possible charges. Strict mode stays on.")

@@ -58,7 +58,9 @@ class InstalledFlow(unittest.TestCase):
         cli("--five-hour", "85")
         cli("--seven-day", "90")
         update(84, 89)
-        self.assertEqual(hook(), "")
+        notice = json.loads(hook())  # just under both stops: allowed, with a wind-down notice
+        self.assertNotIn("continue", notice)
+        self.assertIn("Wind down", notice["hookSpecificOutput"]["additionalContext"])
         status = cli("--status")
         self.assertIsNone(status["paid_usd"])
         self.assertEqual((status["five_hour_threshold"], status["seven_day_threshold"]), (85, 90))
@@ -82,6 +84,9 @@ class InstalledFlow(unittest.TestCase):
         stopped()
         update(2, 1)
         self.assertEqual(hook(), "")
+        self.assertNotIn(sid, [c["session_id"] for c in cli("--session", sid, "--settle")["sessions"]])
+        hook()
+        self.assertIn(sid, [c["session_id"] for c in cli("--status")["sessions"]])
         install.run_script("uninstall.sh")
 
 

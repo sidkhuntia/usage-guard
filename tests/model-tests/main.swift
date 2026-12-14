@@ -82,6 +82,17 @@ let chatsJSON = """
    "blocked":false,"block_reason":null}]}
 """
 let cs = try! GuardStatus.decode(Data(chatsJSON.utf8))
+// Settling: c1 is stopped, c2 has never been seen, the rest are idle past an hour at now=4000.
+let idleJSON = chatsJSON.replacingOccurrences(of: "\"now\":1000", with: "\"now\":4000")
+check(try! GuardStatus.decode(Data(idleJSON.utf8)).idleChats.map(\.sessionId) == ["abcdef123456", "abcdef123456x"], "idle chats")
+check(cs.idleChats.isEmpty, "nothing idle within the hour")
+check(GuardCommand.settle("c1") == ["--session", "c1", "--settle"], "settle args")
+check(GuardCommand.settleIdle() == ["--settle-idle", "3600"], "settle idle args")
+check(GuardCommand.usageApi(false) == ["--usage-api", "off"], "usage api args")
+check(cs.usageApi == nil && cs.usageApiError == nil, "older guard has no usage check")
+let api = status(",\"usage_api\":true,\"usage_api_error\":\"usage API returned HTTP 401\"")
+check(api.usageApi == true && api.usageApiError == "usage API returned HTTP 401", "usage check decoded")
+check(try! GuardStatus.decode(JSONEncoder().encode(api)) == api, "usage check round trip")
 check(cs.sessions.count == 4, "four chats")
 check(cs.sessions[0].displayName == "Refactor billing", "title wins")
 check(cs.sessions[1].displayName == "fix the flaky test", "first prompt next")

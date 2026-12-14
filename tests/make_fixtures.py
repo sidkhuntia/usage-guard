@@ -8,7 +8,8 @@ from test_usage_guard import t3_event_line
 NOW = time.time()
 
 NEW_FIELDS = ("five_hour_threshold", "seven_day_threshold", "credits_allowed", "strict",
-              "data_issue", "protection_blocking", "paid_usd", "provider", "account_id")
+              "data_issue", "protection_blocking", "paid_usd", "provider", "account_id",
+              "usage_api", "usage_api_error")
 
 
 def with_protection_contract(st, over):

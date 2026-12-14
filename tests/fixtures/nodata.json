@@ -1,6 +1,6 @@
 {
  "version": 4,
- "now": 1797195131.934301,
+ "now": 1797244125.455919,
  "provider": "claude",
  "account_id": "default",
  "threshold": 95.0,
@@ -8,11 +8,14 @@
  "seven_day_threshold": 95.0,
  "credits_allowed": false,
  "strict": true,
+ "usage_api": true,
+ "usage_api_error": "no Claude Code sign-in found",
  "paused": false,
  "paused_until": null,
  "source": null,
  "data_ts": null,
  "data_issue": "no usage reading available",
+ "refresh_available": true,
  "windows": [],
  "using_overage": false,
  "paid_usd": null,
@@ -24,7 +27,7 @@
  ],
  "resume_at": null,
  "heartbeat": {
-  "ts": 1797195111.934301,
+  "ts": 1797244105.455919,
   "event": "PreToolUse",
   "session_id": null,
   "cwd": null,
@@ -34,7 +37,7 @@
   "test_override": false
  },
  "last_block": {
-  "ts": 1797195111.934301,
+  "ts": 1797244105.455919,
   "event": "PreToolUse",
   "session_id": null,
   "cwd": null,

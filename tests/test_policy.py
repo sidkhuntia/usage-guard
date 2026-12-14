@@ -26,7 +26,7 @@ class PolicyStore(GuardTestCase):
     def test_defaults_are_the_protective_ones(self):
         p = ug.load_policy(self.paths)
         self.assertEqual(p, {"five_hour_threshold": 95.0, "seven_day_threshold": 95.0,
-                             "credits_allowed": False, "strict": True})
+                             "credits_allowed": False, "strict": True, "usage_api": True})
 
     def test_lives_under_provider_and_account_namespace(self):
         ug.update_policy(self.paths, five_hour=80)
@@ -65,7 +65,7 @@ class PolicyStore(GuardTestCase):
             self.write_file(self.paths.policy, text)
             p = ug.load_policy(self.paths)
             self.assertEqual(p, {"five_hour_threshold": 95.0, "seven_day_threshold": 95.0,
-                                 "credits_allowed": False, "strict": True}, text)
+                                 "credits_allowed": False, "strict": True, "usage_api": True}, text)
 
     def test_each_field_falls_back_on_its_own(self):
         self.write_file(self.paths.threshold, "90")
