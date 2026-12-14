@@ -14,7 +14,7 @@ jobs:
       - run: scripts/package.sh
       - run: tests/package_flow.sh
       - run: |
-          scripts/cask.sh 0.2.0-alpha.1
+          scripts/cask.sh 0.3.0-alpha.1
           tests/cask_flow.sh
         if: github.event_name == 'workflow_dispatch'
       - uses: actions/upload-artifact@v4

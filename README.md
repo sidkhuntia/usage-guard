@@ -28,7 +28,7 @@ brew trust --cask sidkhuntia/usage-guard/usage-guard
 cask=sidkhuntia/usage-guard/usage-guard
 archive="$(brew --cache --cask "$cask")"
 mkdir -p "$(dirname "$archive")"
-gh release download v0.2.0-alpha.1 -R sidkhuntia/usage-guard -p Usage-Guard-macOS.zip -O "$archive"
+gh release download v0.3.0-alpha.1 -R sidkhuntia/usage-guard -p Usage-Guard-macOS.zip -O "$archive"
 brew install --cask "$cask"
 ```
 
