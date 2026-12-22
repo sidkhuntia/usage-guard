@@ -1,563 +1,548 @@
 import SwiftUI
 
-/// Menu bar panel: pinned header and footer, a body that scrolls once it would outgrow the screen.
+/// Menu bar panel: what's happening, the two limits, and the chats still in play.
 struct PanelView: View {
+    enum Screen { case main, settings, settled }
+    static let width: CGFloat = 344
+
     @ObservedObject var model: AppModel
-    /// Tallest the scrolling body may grow; the screen sets it in the app, `--render` overrides it.
-    var maxBodyHeight: CGFloat
+    @State private var screen: Screen
+    @State private var expanded: String?
+    @State private var confirmCredits: Bool
 
-    @State private var bodyHeight: CGFloat = 0
-    @State private var pending: RiskyChange?
-
-    /// `pending` only preselects a confirmation, for screenshots.
-    init(model: AppModel, maxBodyHeight: CGFloat = PanelView.screenBodyHeight, pending: RiskyChange? = nil) {
+    /// The extra arguments only preselect a state, for screenshots.
+    init(model: AppModel, screen: Screen = .main, expanded: String? = nil, confirmCredits: Bool = false) {
         self.model = model
-        self.maxBodyHeight = maxBodyHeight
-        _pending = State(initialValue: pending)
-    }
-
-    /// A change that lowers protection and needs an explicit confirmation first.
-    enum RiskyChange { case allowCredits, disableStrict }
-
-    static let panelWidth: CGFloat = 360
-
-    static var screenBodyHeight: CGFloat {
-        let screen = NSScreen.main?.visibleFrame.height ?? 800
-        return max(280, min(720, screen - 170))  // leaves room for the menu bar, header and footer
+        _screen = State(initialValue: screen)
+        _expanded = State(initialValue: expanded)
+        _confirmCredits = State(initialValue: confirmCredits)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            header.padding(.horizontal, 14).padding(.vertical, 10)
-            Divider()
-            scrollingBody
-            Divider()
-            bottomBar.padding(.horizontal, 14).padding(.vertical, 8)
-        }
-        .frame(width: Self.panelWidth)
-    }
-
-    private var scrollingBody: some View {
-        ScrollView(.vertical) {
-            content
-                .padding(14)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(GeometryReader { Color.clear.preference(key: BodyHeightKey.self, value: $0.size.height) })
-        }
-        .scrollBounceBehavior(.basedOnSize)
-        .onPreferenceChange(BodyHeightKey.self) { bodyHeight = $0 }
-        .frame(height: bodyHeight > 0 ? min(bodyHeight, maxBodyHeight) : min(420, maxBodyHeight))
-    }
-
-    private var content: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if let error = model.error { banner(error, color: .red, symbol: "exclamationmark.triangle.fill") }
-            if let s = model.status {
-                stateBanner(s)
-                if let g = s.dataGuidance { dataCard(g) }
-                limits(s)
-                Divider()
-                protection(s)
-                Divider()
-                earlyStops(s)
-                if !s.sessions.isEmpty {
-                    Divider()
-                    chatsSection(s)
+            if let status = model.status {
+                switch screen {
+                case .main: MainScreen(model: model, status: status, screen: $screen, expanded: $expanded)
+                case .settings: SettingsScreen(model: model, status: status, screen: $screen, confirmCredits: $confirmCredits)
+                case .settled: SettledScreen(model: model, status: status, screen: $screen)
                 }
-                Divider()
-                footer(s)
-            } else if model.error == nil {
-                ProgressView().frame(maxWidth: .infinity)
+            } else {
+                loading
             }
         }
+        .font(.system(size: 13))
+        .frame(width: Self.width)
+        .onExitCommand { screen = .main }
     }
 
-    // MARK: header / footer
-
-    private var header: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "shield.lefthalf.filled").foregroundStyle(.tint).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 0) {
-                Text("Usage Guard").font(.headline)
-                if let s = model.status {
-                    Text(s.contextLabel).font(.callout).foregroundStyle(.secondary)
+    @ViewBuilder private var loading: some View {
+        if let error = model.error {
+            VStack(alignment: .leading, spacing: 10) {
+                HeadlineView(headline: Headline(title: "Usage Guard can’t run", detail: error))
+                HStack {
+                    Button("Try again") { model.refresh() }
+                    Button("Quit") { NSApp.terminate(nil) }
                 }
             }
-            Spacer()
-            if let s = model.status { StatePill(status: s) }
+            .padding(16)
+        } else {
+            ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(28)
         }
+    }
+}
+
+private struct HeadlineView: View {
+    let headline: Headline
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(headline.title).font(.system(size: 17, weight: .semibold))
+            Text(headline.detail).foregroundStyle(.secondary)
+        }
+        .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
     }
+}
 
-    private var bottomBar: some View {
-        HStack {
-            Toggle("Open at login", isOn: Binding(get: { model.loginEnabled }, set: { model.setLogin($0) }))
-                .toggleStyle(.checkbox).font(.callout)
-            Spacer()
-            Menu {
-                if Integration.bundled {
-                    Button("Connect or repair Claude Code…") { Integration.prompt(); model.refresh() }
-                    Button("Disconnect Claude Code…") { Integration.prompt(remove: true) }
-                    Divider()
-                }
-                Button("Check for Updates…") { Updates.shared.check() }
-                Button("Open Log") { model.openLog() }
-            } label: { Image(systemName: "gearshape") }
-            .fixedSize().accessibilityLabel("Settings")
-            Button("Quit") { NSApp.terminate(nil) }
-        }
-        .controlSize(.small)
-    }
+// MARK: - Main
 
-    // MARK: banners
+private struct MainScreen: View {
+    @ObservedObject var model: AppModel
+    let status: GuardStatus
+    @Binding var screen: PanelView.Screen
+    @Binding var expanded: String?
 
-    @ViewBuilder
-    private func stateBanner(_ s: GuardStatus) -> some View {
-        switch s.state {
-        case .blocking:
-            if s.dataIssue == nil || !s.strict || s.reasons.count > 1 {
-                banner(s.blockingMessage, color: .red, symbol: "hand.raised.fill")
-            }
-        case .pausedIndefinitely:
-            banner(s.pauseMessage, color: s.creditsAllowed || s.legacyContract ? .orange : .secondary,
-                   symbol: "exclamationmark.triangle.fill")
-        case .paused:
-            banner(s.pauseMessage, color: s.wouldBlock || s.creditsAllowed ? .orange : .secondary,
-                   symbol: "pause.circle.fill")
-        default:
-            EmptyView()
-        }
-        let missing = ["UserPromptSubmit", "PreToolUse", "PostToolBatch"].filter { !model.hookEvents.contains($0) }
-        if !missing.isEmpty {
-            banner("Hooks missing in settings.json: \(missing.joined(separator: ", ")). Open Settings to connect Claude Code.",
-                   color: .red, symbol: "wrench.and.screwdriver.fill")
-        }
-        if s.legacyContract {
-            banner("This guard is older than the app. Both windows share one stop level, and credit and strict "
-                   + "controls are unavailable until you run scripts/install.sh.",
-                   color: .secondary, symbol: "info.circle.fill")
-        }
-    }
+    private var situation: Situation { status.situation(connected: model.connected) }
 
-    private func dataCard(_ g: GuardStatus.DataGuidance) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Label(g.headline, systemImage: "questionmark.circle.fill")
-                .font(.callout.weight(.semibold)).foregroundStyle(.orange)
-            ForEach(Array(g.steps.enumerated()), id: \.offset) { _, step in
-                Text(step).font(.callout).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 11) {
+                HeadlineView(headline: status.headline(connected: model.connected, notifies: model.notifies))
+                    .help(situation == .unreadable ? [status.dataIssue, status.usageApiError].compactMap { $0 }.joined(separator: ". ") : "")
+                situationButton
             }
-        }
-        .padding(8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
-        .accessibilityElement(children: .combine)
-    }
-
-    // MARK: limits
-
-    private func limits(_ s: GuardStatus) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ForEach(LimitWindow.allCases) { w in
-                WindowRow(title: w.title, limit: w, reading: s.reading(for: w), threshold: s.threshold(for: w),
-                          now: s.now) { model.setThreshold(w, $0) }
-            }
-            ForEach(s.windows.filter { r in !LimitWindow.allCases.contains { $0.rawValue == r.name } }) { r in
-                WindowRow(title: r.label, limit: nil, reading: r, threshold: s.threshold(forName: r.name), now: s.now) { _ in }
-            }
-        }
-    }
-
-    // MARK: protection
-
-    private func protection(_ s: GuardStatus) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Protection").font(.callout.weight(.semibold))
-            protectionRow(
-                title: "Block paid credits",
-                detail: s.legacyContract ? "Needs a newer guard."
-                    : s.creditsAllowed ? "Allowed: Claude can keep going on paid credits."
-                    : "Stops Claude when a window is used up.",
-                warn: s.creditsAllowed && !s.legacyContract,
-                isOn: !s.creditsAllowed, enabled: !s.legacyContract
-            ) { block in
-                if block { model.setCreditsAllowed(false); pending = nil } else { pending = .allowCredits }
-            }
-            protectionRow(
-                title: "Strict mode",
-                detail: s.legacyContract ? "Needs a newer guard."
-                    : s.strict ? "Stops Claude if usage can’t be verified."
-                    : "Off: Claude runs on even without usage data.",
-                warn: !s.strict && !s.legacyContract,
-                isOn: s.strict, enabled: !s.legacyContract
-            ) { on in
-                if on { model.setStrict(true); pending = nil } else { pending = .disableStrict }
-            }
-            if let p = pending, !s.legacyContract { confirmCard(p) }
-            if let on = s.usageApi {
-                protectionRow(
-                    title: "Check usage with Anthropic",
-                    detail: !on ? "Off: only the terminal status line and T3 Code report usage."
-                        : s.usageApiError.map { "Last check failed: \($0)." }
-                        ?? "Uses your Claude Code sign-in when local usage is stale.",
-                    warn: on && s.usageApiError != nil,
-                    isOn: on, enabled: true
-                ) { model.setUsageApi($0) }
-            }
-            HStack(alignment: .firstTextBaseline) {
-                Text("Paid credits spent").font(.callout)
-                Spacer()
-                Text(s.paidUsd.map(Fmt.money) ?? "Unknown")
-                    .font(.callout.monospacedDigit().weight(.semibold))
-            }
-            .accessibilityElement(children: .combine)
-            .help("What you were actually charged. The guard can't see your bill unless the provider reports it.")
-            if s.paidUsd == nil {
-                Text("Chat estimates include subscription usage. Claude doesn’t report the amount billed here.")
-                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-        }
-    }
-
-    private func protectionRow(title: String, detail: String, warn: Bool, isOn: Bool, enabled: Bool,
-                               set: @escaping (Bool) -> Void) -> some View {
-        HStack(alignment: .center, spacing: 10) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title).font(.callout.weight(.medium))
-                Text(detail).font(.callout).foregroundStyle(warn ? Color.orange : Color.secondary)
+            if let error = model.error {
+                Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Spacer(minLength: 8)
-            if enabled {  // an older guard can't report or change these, so show no switch at all
-                Toggle(title, isOn: Binding(get: { isOn }, set: set))
-                    .labelsHidden().toggleStyle(.switch).controlSize(.small)
-            }
+            if situation != .disconnected { limits }
         }
-        .accessibilityElement(children: .contain)
-    }
-
-    private func confirmCard(_ p: RiskyChange) -> some View {
-        let (title, body, action): (String, String, String) = {
-            switch p {
-            case .allowCredits:
-                return ("Allow paid credits?",
-                        "Once a window is used up Claude can keep going on paid usage credits, and you may be charged. "
-                        + "Pause and Off never change this.",
-                        "Allow credits")
-            case .disableStrict:
-                return ("Turn off strict mode?",
-                        "If usage data is missing, stale or unreadable (first use, a log problem, a guard error) Claude keeps "
-                        + "running unchecked and could spend credits before the guard notices.",
-                        "Turn off strict")
-            }
-        }()
-        return VStack(alignment: .leading, spacing: 8) {
-            Label(title, systemImage: "exclamationmark.triangle.fill")
-                .font(.callout.weight(.semibold)).foregroundStyle(.red)
-            Text(body).font(.callout).fixedSize(horizontal: false, vertical: true)
-            HStack {
-                Button("Keep protection") { pending = nil }.keyboardShortcut(.defaultAction)
-                Button(action, role: .destructive) {
-                    switch p {
-                    case .allowCredits: model.setCreditsAllowed(true)
-                    case .disableStrict: model.setStrict(false)
-                    }
-                    pending = nil
-                }
-            }
-            .controlSize(.small)
-        }
-        .padding(8)
+        .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.red.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
-        .accessibilityElement(children: .contain)
-    }
-
-    // MARK: early stops
-
-    private func earlyStops(_ s: GuardStatus) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("Early stops").font(.callout.weight(.semibold))
-                Spacer()
-                if s.paused {
-                    Button { model.resume() } label: { Label("Resume", systemImage: "play.fill") }
-                        .buttonStyle(.borderedProminent).controlSize(.small)
-                } else {
-                    Menu {
-                        Button("30 minutes") { model.pause(seconds: 1800) }
-                        Button("1 hour") { model.pause(seconds: 3600) }
-                        Button("3 hours") { model.pause(seconds: 10800) }
-                        Divider()
-                        Button("Until the window resets") { model.pauseUntilReset() }
-                    } label: { Label("Pause", systemImage: "pause.fill") }
-                        .fixedSize().controlSize(.small)
-                        .accessibilityLabel("Pause early stops")
-                }
-                Button { model.refresh() } label: { Image(systemName: "arrow.clockwise") }
-                    .controlSize(.small).help("Refresh now").accessibilityLabel("Refresh now")
-            }
-            Text("Pause, Off and Exempt skip the percentage limits. Credit and strict settings still apply.")
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    // MARK: chats
-
-    private func chatsSection(_ s: GuardStatus) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Chats").font(.callout.weight(.semibold))
-                Spacer()
-                let idle = s.idleChats.count
-                if idle > 0 {
-                    Button("Settle idle (\(idle))") { model.settleIdle() }
-                        .buttonStyle(.borderless).controlSize(.small)
-                        .help("Hide chats idle for over an hour. A chat comes back when it gets a new message.")
-                }
-            }
-            Text("Est. API prices, one chat each. Settled chats return on their next message.")
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            VStack(alignment: .leading, spacing: 8) {
-                ForEach(s.sessions) { chat in
-                    ChatRow(chat: chat, now: s.now, model: model)
-                    if chat.id != s.sessions.last?.id { Divider() }
-                }
-            }
-        }
-    }
-
-    // MARK: footer info
-
-    private func footer(_ s: GuardStatus) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            infoLine("dot.radiowaves.left.and.right", "Data: \(s.sourceLabel)"
-                     + (s.dataTs.map { " · \(Fmt.ago($0, now: s.now))" } ?? ""))
-            if let hb = s.heartbeat {
-                infoLine("bolt.heart", "Hook ran \(Fmt.ago(hb.ts, now: s.now)) · \(hb.event ?? "?") · \(hb.decision ?? "?")")
-            } else {
-                infoLine("bolt.heart", "Hook hasn't run yet")
-            }
-            if let b = s.lastBlock {
-                infoLine("hand.raised", "Last stop: \(Fmt.clock(b.ts)) (\(Fmt.ago(b.ts, now: s.now)))")
-            }
-        }
-    }
-
-    // MARK: pieces
-
-    private func banner(_ text: String, color: Color, symbol: String) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: symbol).foregroundStyle(color).accessibilityHidden(true)
-            Text(text).font(.callout).fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(color.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
-        .accessibilityElement(children: .combine)
-    }
-
-    private func infoLine(_ symbol: String, _ text: String) -> some View {
-        Label(text, systemImage: symbol).font(.caption).foregroundStyle(.secondary)
-    }
-}
-
-private struct BodyHeightKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
-}
-
-struct StatePill: View {
-    let status: GuardStatus
-
-    var body: some View {
-        let color: Color = {
-            switch status.state {
-            case .ok: return .green
-            case .warning, .pausedIndefinitely: return .orange
-            case .blocking: return .red
-            case .paused, .noData: return .secondary
-            }
-        }()
-        Text(status.stateTitle).font(.callout.weight(.semibold))
-            .padding(.horizontal, 8).padding(.vertical, 2)
-            .background(color.opacity(0.18), in: Capsule())
-            .foregroundStyle(color)
-            .accessibilityLabel("Status: \(status.stateTitle)")
-    }
-}
-
-/// One plan window: reading, its own stop-level menu, and a bar with the stop level marked.
-/// Always shown for the 5h and 7d windows so the stop level stays editable without a reading.
-struct WindowRow: View {
-    let title: String
-    let limit: LimitWindow?   // nil for a window the app has no menu for
-    let reading: GuardStatus.Window?
-    let threshold: Double
-    let now: Double
-    let onSelect: (Int) -> Void
-
-    private var live: GuardStatus.Window? { reading.flatMap { $0.expired ? nil : $0 } }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(title).font(.callout.weight(.medium))
-                    Text(valueText).font(.callout.monospacedDigit().weight(.semibold)).foregroundStyle(color)
-                }
-                .accessibilityElement(children: .combine)
-                Spacer(minLength: 4)
-                if limit != nil { stopMenu }
-            }
-            if reading != nil {
-                bar.accessibilityHidden(true)
-                Text(caption).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-        }
-    }
-
-    private var valueText: String {
-        if let live { return "\(Int(live.usedPct.rounded()))%" }
-        return reading == nil ? "No reading" : "Reset"
-    }
-
-    private var caption: String {
-        if let live { return live.resetsAt.map { "Resets in \(Fmt.span($0 - now)) · \(Fmt.clock($0))" } ?? "" }
-        return "Waiting for updated usage after reset."
-    }
-
-    private var stopMenu: some View {
-        let current = Int(threshold.rounded())
-        return Menu {
-            Picker("Stop at", selection: Binding(get: { current }, set: onSelect)) {
-                ForEach(Fmt.thresholdChoices(current: threshold), id: \.self) { Text("\($0)%").tag($0) }
-            }
-            .pickerStyle(.inline).labelsHidden()
+        if situation != .disconnected {
             Divider()
-            Menu("All percentages") {
-                ForEach(0..<10, id: \.self) { group in
-                    Menu("\(group * 10 + 1)–\(group * 10 + 10)%") {
-                        ForEach(1...10, id: \.self) { offset in
-                            let value = group * 10 + offset
-                            Button("\(value)%") { onSelect(value) }
+            chatList
+        }
+        Divider()
+        footer
+    }
+
+    @ViewBuilder private var situationButton: some View {
+        switch situation {
+        case .disconnected:
+            if Integration.bundled {
+                Button("Connect Claude Code") { model.connect() }.buttonStyle(.borderedProminent)
+            } else {
+                Text("Run scripts/install.sh to connect.").foregroundStyle(.secondary)
+            }
+        case .strictStop: Button("Turn off strict mode") { model.turnOffStrict() }
+        case .unreadable: Button("Check again") { model.refresh() }
+        default: EmptyView()
+        }
+    }
+
+    private var limits: some View {
+        VStack(spacing: 9) {
+            ForEach(LimitWindow.allCases) { window in
+                LimitRow(window: window, reading: status.reading(for: window), wrapUp: status.wrapUpLevel(for: window),
+                         stale: situation == .unreadable, now: status.now)
+            }
+        }
+    }
+
+    @ViewBuilder private var chatList: some View {
+        if model.chats.isEmpty {
+            Text("No active chats. A chat appears here when you message Claude.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 16).padding(.vertical, 20)
+        } else {
+            // Four and a half rows, so a longer list visibly continues.
+            FittedScroll(maxHeight: expanded == nil ? 240 : 360) {
+                VStack(spacing: 0) {
+                    ForEach(model.chats) { chat in
+                        ChatRow(chat: chat, status: status, model: model, expanded: $expanded)
+                    }
+                }
+                .padding(.vertical, 6)
+            }
+        }
+    }
+
+    private var footer: some View {
+        HStack(spacing: 4) {
+            if let chat = model.justSettled {
+                Text("Settled. Returns if you message it.").padding(.leading, 6)
+                Spacer(minLength: 4)
+                Button("Undo") { model.unsettle(chat) }.fontWeight(.semibold)
+            } else {
+                if situation != .disconnected && !status.settled.isEmpty {
+                    Button("\(status.settled.count) settled") { screen = .settled }
+                }
+                Spacer(minLength: 4)
+                pauseControl
+            }
+            Button { screen = .settings } label: { Image(systemName: "gearshape").frame(width: 18) }
+                .help("Settings").accessibilityLabel("Settings")
+        }
+        .buttonStyle(QuietButton())
+        .padding(.horizontal, 10).padding(.vertical, 7)
+    }
+
+    @ViewBuilder private var pauseControl: some View {
+        if status.paused {
+            Button("Resume") { model.resume() }.fontWeight(.semibold)
+        } else if situation != .disconnected && situation != .strictStop && !status.protectionBlocking {
+            Menu("Pause") {
+                Button("Pause wrap-up for 1 hour") { model.pause(seconds: 3600) }
+                Button("Pause until the 5-hour reset") { model.pauseUntilReset() }
+            }
+            .menuStyle(.button).menuIndicator(.hidden).fixedSize()
+        }
+    }
+}
+
+/// "5-hour ▇▇▇▇░░░░▨ 23% until 05:10". The hatched end is where Claude wraps up.
+private struct LimitRow: View {
+    let window: LimitWindow
+    let reading: GuardStatus.Window?
+    let wrapUp: Double
+    let stale: Bool
+    let now: Double
+
+    private var color: Color {
+        guard let reading, !stale else { return .secondary.opacity(0.5) }
+        return reading.usedPct >= 100 ? .red : reading.usedPct >= wrapUp ? .orange : .primary.opacity(0.82)
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text(window.title).frame(width: 48, alignment: .leading)
+            bar
+            HStack(spacing: 4) {
+                Text(reading.map { Fmt.percent($0.usedPct) } ?? "–").fontWeight(.semibold)
+                if let resets = reading?.resetsAt {
+                    Text("until \(Fmt.reset(resets, now: now))").foregroundStyle(.secondary)
+                }
+            }
+            .monospacedDigit().lineLimit(1)
+            .frame(minWidth: 98, alignment: .trailing)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(window.title) limit")
+        .accessibilityValue(reading.map { "\(Fmt.percent($0.usedPct)) used\(stale ? ", old reading" : ""), wraps up at \(Fmt.percent(wrapUp))" }
+                            ?? "no reading")
+    }
+
+    private var bar: some View {
+        Canvas { context, size in
+            context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(.primary.opacity(0.12)))
+            let zone = CGRect(x: size.width * wrapUp / 100, y: 0, width: size.width * (1 - wrapUp / 100), height: size.height)
+            context.drawLayer { layer in
+                layer.clip(to: Path(zone))
+                var lines = Path()
+                for x in stride(from: zone.minX - size.height, to: zone.maxX + size.height, by: 4) {
+                    lines.move(to: CGPoint(x: x, y: size.height))
+                    lines.addLine(to: CGPoint(x: x + size.height * 0.6, y: 0))
+                }
+                layer.stroke(lines, with: .color(.primary.opacity(0.4)), lineWidth: 1.2)
+            }
+            let used = min(reading?.usedPct ?? 0, 100) / 100
+            context.fill(Path(CGRect(x: 0, y: 0, width: size.width * used, height: size.height)), with: .color(color))
+        }
+        .frame(height: 8)
+        .clipShape(Capsule())
+        .help("The marked end is where Claude is asked to wrap up")
+    }
+}
+
+// MARK: - Chats
+
+private struct ChatRow: View {
+    let chat: GuardStatus.Chat
+    let status: GuardStatus
+    @ObservedObject var model: AppModel
+    @Binding var expanded: String?
+    @State private var settling = false
+    @State private var hovering = false
+    @State private var customBudget: String?
+    @FocusState private var budgetFocused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var isExpanded: Bool { expanded == chat.id }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 0) {
+                tick
+                name
+                if let action = status.rowAction(chat) { button(for: action).padding(.leading, 6) }
+            }
+            .padding(.leading, 6).padding(.trailing, 16)
+            .frame(minHeight: 52)
+            if isExpanded { details.padding(.leading, 46).padding(.trailing, 16).padding(.bottom, 12) }
+        }
+        .opacity(settling ? 0.45 : 1)
+        .accessibilityElement(children: .contain)
+    }
+
+    private var tick: some View {
+        Button(action: settle) {
+            Image(systemName: settling ? "checkmark.circle.fill" : hovering ? "checkmark.circle" : "circle")
+                .font(.system(size: 17)).foregroundStyle(settling || hovering ? .primary : .secondary)
+                .frame(width: 34, height: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help("Settle this chat. It comes back when you message it.")
+        .accessibilityLabel("Settle \(chat.displayName)")
+    }
+
+    private func settle() {
+        guard !settling else { return }
+        guard !reduceMotion else { return model.settle(chat) }
+        withAnimation(.easeOut(duration: 0.14)) { settling = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+            withAnimation(.easeInOut(duration: 0.2)) { model.settle(chat) }
+        }
+    }
+
+    private var name: some View {
+        let row = status.rowStatus(chat)
+        return Button {
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) { expanded = isExpanded ? nil : chat.id }
+        } label: {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(chat.displayName).font(.system(size: 14, weight: .medium)).lineLimit(1)
+                Text(row.text).lineLimit(1)
+                    .foregroundStyle(row.tone == .critical ? .red : row.tone == .warning ? .orange : .secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .buttonStyle(QuietButton())
+        .help(chat.displayName)
+        .accessibilityHint(isExpanded ? "Hides this chat’s options" : "Shows this chat’s options")
+    }
+
+    @ViewBuilder private func button(for action: RowAction) -> some View {
+        switch action {
+        case .keepGoing: Button("Keep going") { model.setChoice(chat, .keepGoing) }.fixedSize()
+        case .raiseBudget(let usd): Button("Raise to \(Fmt.budget(usd))") { model.setBudget(chat, usd: usd) }.fixedSize()
+        }
+    }
+
+    private var details: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Picker("Near a limit", selection: Binding(get: { chat.choice }, set: { model.setChoice(chat, $0) })) {
+                ForEach(status.choices(for: chat)) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented).labelsHidden()
+            Text(status.explain(chat.choice)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Text("Budget")
+                Spacer()
+                if let text = customBudget { customField(text) } else { budgetPicker }
+            }
+            .frame(minHeight: 26)
+            Text(status.costNote(chat)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private static let none = 0.0, custom = -1.0
+
+    private var budgetPicker: some View {
+        let current = chat.rules.budgetUsd ?? Self.none
+        return Picker("Budget", selection: Binding(get: { current }, set: { value in
+            if value == Self.custom { customBudget = ""; budgetFocused = true }
+            else { model.setBudget(chat, usd: value == Self.none ? nil : value) }
+        })) {
+            ForEach(Fmt.choices([Self.none, 5, 10, 20, 50], current: current), id: \.self) {
+                Text($0 == Self.none ? "None" : Fmt.budget($0)).tag($0)
+            }
+            Divider()
+            Text("Other…").tag(Self.custom)
+        }
+        .labelsHidden().fixedSize()
+    }
+
+    private func customField(_ text: String) -> some View {
+        let amount = Double(text.trimmingCharacters(in: CharacterSet(charactersIn: "$ "))).flatMap { $0 > 0 && $0 < 1e6 ? $0 : nil }
+        return HStack(spacing: 6) {
+            TextField("$", text: Binding(get: { text }, set: { customBudget = $0 }))
+                .frame(width: 64).focused($budgetFocused).textFieldStyle(.roundedBorder)
+                .accessibilityLabel("Budget in dollars")
+                .onSubmit { if let amount { model.setBudget(chat, usd: amount); customBudget = nil } }
+            Button("Set") { model.setBudget(chat, usd: amount); customBudget = nil }.disabled(amount == nil)
+            Button("Cancel") { customBudget = nil }
+        }
+    }
+}
+
+// MARK: - Settled
+
+private struct SettledScreen: View {
+    @ObservedObject var model: AppModel
+    let status: GuardStatus
+    @Binding var screen: PanelView.Screen
+
+    var body: some View {
+        BackHeader(title: "Settled chats", screen: $screen)
+        Divider()
+        if status.settled.isEmpty {
+            Text("Nothing settled in the last week.").foregroundStyle(.secondary)
+                .padding(.horizontal, 16).padding(.vertical, 20)
+        } else {
+            FittedScroll(maxHeight: 292) {
+                VStack(spacing: 0) {
+                    ForEach(status.settled) { chat in
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(chat.displayName).font(.system(size: 14, weight: .medium)).lineLimit(1)
+                                Text([chat.folder, Fmt.idle(status.now - chat.lastSeen)].compactMap { $0 }.joined(separator: ", "))
+                                    .foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            .help(chat.displayName)
+                            Spacer(minLength: 4)
+                            Button("Bring back") { model.unsettle(chat) }.fixedSize()
+                                .accessibilityLabel("Bring back \(chat.displayName)")
+                        }
+                        .padding(.horizontal, 16).frame(minHeight: 52)
+                    }
+                }
+                .padding(.vertical, 6)
+            }
+        }
+        Divider()
+        Text("A chat returns by itself when you message it. Limits still apply to it.")
+            .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 16).padding(.vertical, 11)
+    }
+}
+
+// MARK: - Settings
+
+private struct SettingsScreen: View {
+    @ObservedObject var model: AppModel
+    let status: GuardStatus
+    @Binding var screen: PanelView.Screen
+    @Binding var confirmCredits: Bool
+
+    var body: some View {
+        BackHeader(title: "Settings", screen: $screen)
+        Divider()
+        VStack(alignment: .leading, spacing: 18) {
+            section("Near a limit") {
+                ForEach(LimitWindow.allCases) { window in
+                    let level = Int(status.wrapUpLevel(for: window))
+                    row("Wrap up at, \(window.inSentence)") {
+                        menu("Wrap up at, \(window.inSentence)", Fmt.choices([80, 85, 90, 95], current: level), level,
+                             { "\($0)%" }) { model.setWrapUp(window, $0) }
+                    }
+                }
+                row("Use paid credits after 100%", status.creditsAllowed ? "On. You can be charged." : "Off. Claude stops at 100%.") {
+                    toggle("Use paid credits after 100%", status.creditsAllowed) {
+                        if $0 { confirmCredits = true } else { confirmCredits = false; model.setCreditsAllowed(false) }
+                    }
+                }
+                if confirmCredits && !status.creditsAllowed {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Claude can spend money once a limit is used up. You can still turn credits off for single chats.")
+                            .fixedSize(horizontal: false, vertical: true)
+                        HStack {
+                            Button("Keep off") { confirmCredits = false }.keyboardShortcut(.defaultAction)
+                            Button("Allow paid credits") { confirmCredits = false; model.setCreditsAllowed(true) }
                         }
                     }
                 }
             }
-        } label: {
-            Text("Stop at \(current)%").font(.callout.monospacedDigit())
-        }
-        .fixedSize()
-        .help("Stop Claude when the \(title.lowercased()) reaches this level")
-        .accessibilityLabel("\(title) stop level")
-        .accessibilityValue("\(current) percent")
-    }
-
-    private var bar: some View {
-        GeometryReader { geo in
-            ZStack(alignment: .leading) {
-                Capsule().fill(Color.secondary.opacity(0.18))
-                Capsule().fill(color)
-                    .frame(width: geo.size.width * min(live?.usedPct ?? 0, 100) / 100)
-                Rectangle().fill(Color.primary.opacity(0.6))
-                    .frame(width: 2, height: 12)
-                    .offset(x: geo.size.width * threshold / 100 - 1)
+            section("Chats") {
+                row("Settle idle chats after") {
+                    menu("Settle idle chats after", settleChoices, Int(status.settleAfter), Fmt.duration) { model.setSettleAfter($0) }
+                }
+            }
+            section("App") {
+                row("Open at login") { toggle("Open at login", model.loginEnabled) { model.setLogin($0) } }
+                row("Check usage with Anthropic", status.usageApi ? (status.usageApiError.map { "Last check failed: \($0)." }
+                        ?? "Uses your Claude Code sign-in.") : "Off. Readings may go missing.") {
+                    toggle("Check usage with Anthropic", status.usageApi) { model.setUsageApi($0) }
+                }
+                row("Claude Code", model.needsRepair ? "Needs an update" : model.connected ? "Connected" : "Not connected") {
+                    if Integration.bundled {
+                        if !model.connected || model.needsRepair { Button(model.needsRepair ? "Update" : "Connect") { model.connect() } }
+                        if model.connected { Button("Disconnect") { model.disconnect() } }
+                    }
+                }
             }
         }
-        .frame(height: 8)
+        .padding(16)
+        Divider()
+        HStack(spacing: 4) {
+            Button("Check for updates") { Updates.shared.check() }
+            Button("Open log") { model.openLog() }
+            Spacer()
+            Button("Quit") { NSApp.terminate(nil) }
+        }
+        .buttonStyle(QuietButton())
+        .padding(.horizontal, 10).padding(.vertical, 7)
     }
 
-    private var color: Color {
-        guard let live else { return .secondary }
-        if live.usedPct >= threshold { return .red }
-        if live.usedPct >= threshold - GuardStatus.warningMargin { return .orange }
-        return .green
+    /// Presets in order of length, with Never last.
+    private var settleChoices: [Int] {
+        Fmt.choices([3600, 12 * 3600, 86400], current: max(Int(status.settleAfter), 0)).filter { $0 > 0 } + [0]
+    }
+
+    private func section<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text(title).fontWeight(.semibold).accessibilityAddTraits(.isHeader)
+            content()
+        }
+    }
+
+    private func row<Control: View>(_ title: String, _ detail: String? = nil, @ViewBuilder _ control: () -> Control) -> some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                if let detail { Text(detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+            }
+            Spacer(minLength: 8)
+            control()
+        }
+        .frame(minHeight: 24)
+    }
+
+    private func toggle(_ label: String, _ isOn: Bool, set: @escaping (Bool) -> Void) -> some View {
+        Toggle(label, isOn: Binding(get: { isOn }, set: set)).labelsHidden().toggleStyle(.switch).controlSize(.small)
+    }
+
+    private func menu(_ label: String, _ values: [Int], _ current: Int, _ text: @escaping (Int) -> String,
+                      set: @escaping (Int) -> Void) -> some View {
+        Picker(label, selection: Binding(get: { current }, set: set)) {
+            ForEach(values, id: \.self) { Text(text($0)).tag($0) }
+        }
+        .labelsHidden().fixedSize()
     }
 }
 
-struct ChatRow: View {
-    let chat: GuardStatus.Chat
-    let now: Double
-    @ObservedObject var model: AppModel
-    @State private var customBudget = ""
-    @State private var askingCustom = false
+// MARK: - Pieces
+
+private struct BackHeader: View {
+    let title: String
+    @Binding var screen: PanelView.Screen
+    var body: some View {
+        HStack(spacing: 4) {
+            Button { screen = .main } label: { Image(systemName: "chevron.left").fontWeight(.semibold).frame(width: 14) }
+                .buttonStyle(QuietButton()).accessibilityLabel("Back")
+            Text(title).fontWeight(.semibold).accessibilityAddTraits(.isHeader)
+        }
+        .padding(.horizontal, 10).padding(.vertical, 7)
+    }
+}
+
+/// Text or icon button that only shows a background under the pointer.
+private struct QuietButton: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { Label(configuration: configuration) }
+
+    private struct Label: View {
+        let configuration: Configuration
+        @State private var hovering = false
+        var body: some View {
+            configuration.label
+                .padding(.horizontal, 6).padding(.vertical, 5)
+                .background(Color.primary.opacity(configuration.isPressed ? 0.14 : hovering ? 0.07 : 0),
+                            in: RoundedRectangle(cornerRadius: 6))
+                .contentShape(Rectangle())
+                .onHover { hovering = $0 }
+        }
+    }
+}
+
+/// Scrolls only once its content is taller than `maxHeight`; otherwise it is exactly as tall as the content.
+private struct FittedScroll<Content: View>: View {
+    let maxHeight: CGFloat
+    @ViewBuilder let content: Content
+    @State private var height: CGFloat = 0
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline) {
-                if chat.blocked {
-                    Image(systemName: "hand.raised.fill").foregroundStyle(.red).accessibilityLabel("Stopped")
-                }
-                Text(chat.displayName).font(.callout.weight(.medium)).lineLimit(1).truncationMode(.tail)
-                Spacer(minLength: 6)
-                Text("Est. " + Fmt.money(chat.costUsd)).font(.callout.monospacedDigit().weight(.semibold))
-                    .help("Estimated API-price cost from token counts. Not what you paid; actual charges are unknown.")
-                    .accessibilityLabel("Estimated API cost \(Fmt.money(chat.costUsd))")
-            }
-            HStack(alignment: .firstTextBaseline) {
-                Text(detail).font(.callout).foregroundStyle(chat.blocked ? Color.red : Color.secondary)
-                    .lineLimit(2).fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 6)
-                Button("Settle") { model.settle(chat) }
-                    .buttonStyle(.borderless).controlSize(.small).font(.callout)
-                    .help("Hide this chat until it gets a new message. Its rules and cost are kept.")
-                    .accessibilityLabel("Settle \(chat.displayName)")
-            }
-            HStack(spacing: 8) {
-                chip("No credits", on: chat.rules.noCredits) { model.setNoCredits(chat, !chat.rules.noCredits) }
-                    .help("Stop this chat at 98% of either window, even when early stops are paused or off")
-                chip("Exempt", on: chat.rules.exempt) { model.setExempt(chat, !chat.rules.exempt) }
-                    .help("This chat skips the early stops; its own rules and credit protection still apply")
-                Spacer(minLength: 4)
-                budgetMenu
-            }
+        ScrollView(.vertical) {
+            content.background(GeometryReader { Color.clear.preference(key: HeightKey.self, value: $0.size.height) })
         }
-        .accessibilityElement(children: .contain)
+        .scrollBounceBehavior(.basedOnSize)
+        .scrollIndicators(.never)  // a permanent scroller would push the rows out of line
+        .onPreferenceChange(HeightKey.self) { height = $0 }
+        .frame(height: height > 0 ? min(height, maxHeight) : maxHeight)
     }
+}
 
-    private var detail: String {
-        if chat.blocked, let why = chat.blockReason { return why }
-        return chat.lastSeen.map { "Active \(Fmt.ago($0, now: now))" } ?? "Not seen yet"
-    }
-
-    private func chip(_ text: String, on: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(text).font(.callout.weight(on ? .semibold : .regular))
-                .padding(.horizontal, 8).padding(.vertical, 3)
-                .background(on ? Color.accentColor : Color.secondary.opacity(0.15),
-                            in: RoundedRectangle(cornerRadius: 6))
-                .foregroundStyle(on ? Color.white : Color.primary)
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(on ? .isSelected : [])
-    }
-
-    private var budgetMenu: some View {
-        Menu {
-            ForEach(Fmt.budgetChoices, id: \.self) { usd in
-                Button(Fmt.budget(usd)) { model.setBudget(chat, usd: usd) }
-            }
-            Button("Custom…") { askingCustom = true }
-            Divider()
-            Button("Off") { model.setBudget(chat, usd: nil) }
-        } label: {
-            Text(chat.rules.budgetUsd.map { "Est. budget " + Fmt.budget($0) } ?? "Est. budget off").font(.callout)
-        }
-        .fixedSize()
-        .help("Optional limit on estimated API-price cost. Not your bill; actual charges are unknown.")
-        .accessibilityLabel("Estimated API budget for this chat")
-        .accessibilityValue(chat.rules.budgetUsd.map { Fmt.money($0) } ?? "off")
-        .alert("Estimated API budget for this chat (USD)", isPresented: $askingCustom) {
-            TextField("e.g. 7.50", text: $customBudget)
-            Button("Set") {
-                if let v = Double(customBudget.trimmingCharacters(in: CharacterSet(charactersIn: "$ "))), v > 0 {
-                    model.setBudget(chat, usd: v)
-                }
-                customBudget = ""
-            }
-            Button("Cancel", role: .cancel) { customBudget = "" }
-        } message: {
-            Text("This limits the estimated API price of the chat's tokens. It isn't what you pay.")
-        }
-    }
+private struct HeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }

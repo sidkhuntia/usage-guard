@@ -1,5 +1,6 @@
 """Exercise installed shell commands in a disposable home, without a Claude account."""
 import json
+import os
 import subprocess
 import time
 import unittest
@@ -45,11 +46,24 @@ class InstalledFlow(unittest.TestCase):
             self.assertTrue(reply, f"{event} was allowed unexpectedly")
             self.assertIs(json.loads(reply)["continue"], False)
 
-        stopped()
+        def allowed():
+            reply = hook()  # may carry advice for Claude, never a stop
+            self.assertNotIn("continue", json.loads(reply) if reply else {})
+
+        self.assertEqual(hook(), "")  # no usage data yet: reported, not a stop
         self.assertEqual(json.loads(hook(prompt="!guard"))["decision"], "block")
         initial = cli("--status")
-        self.assertTrue(initial["strict"])
-        self.assertFalse(initial["credits_allowed"])
+        self.assertIn("no usage reading", initial["data_issue"])
+        self.assertFalse(initial["strict"] or initial["credits_allowed"])
+        update(91, 20)
+        self.assertIn("Wrap up now", hook())
+        self.assertEqual(hook("Stop"), "")
+        self.assertEqual(cli("--status")["sessions"][0]["phase"], "wrapped")
+        update(100, 20)
+        stopped()
+        os.remove(install.home + "/.claude/usage-guard/snapshot.json")
+        cli("--strict", "on")
+        stopped()
         self.assertEqual((initial["provider"], initial["account_id"]), ("claude", "default"))
         cli("--strict", "off")
         self.assertEqual(hook(), "")
@@ -58,9 +72,9 @@ class InstalledFlow(unittest.TestCase):
         cli("--five-hour", "85")
         cli("--seven-day", "90")
         update(84, 89)
-        notice = json.loads(hook())  # just under both stops: allowed, with a wind-down notice
+        notice = json.loads(hook())  # just under both early stops: allowed, with a wrap-up request
         self.assertNotIn("continue", notice)
-        self.assertIn("Wind down", notice["hookSpecificOutput"]["additionalContext"])
+        self.assertIn("Wrap up now", notice["hookSpecificOutput"]["additionalContext"])
         status = cli("--status")
         self.assertIsNone(status["paid_usd"])
         self.assertEqual((status["five_hour_threshold"], status["seven_day_threshold"]), (85, 90))
@@ -70,20 +84,20 @@ class InstalledFlow(unittest.TestCase):
         stopped("PostToolBatch")
         paused = cli("--pause", "3600")
         self.assertIn(sid, [chat["session_id"] for chat in paused["sessions"]])
-        self.assertEqual(hook(), "")
+        allowed()
         update(1, 100)
         stopped()
         cli("--session", sid, "--set", "exempt", "on")
         stopped()
         cli("--credits", "allow")
-        self.assertEqual(hook(), "")
+        allowed()
         cli("--session", sid, "--set", "no-credits", "on")
         stopped()
         cli("--session", sid, "--set", "clear")
         cli("--resume")
         stopped()
         update(2, 1)
-        self.assertEqual(hook(), "")
+        allowed()
         self.assertNotIn(sid, [c["session_id"] for c in cli("--session", sid, "--settle")["sessions"]])
         hook()
         self.assertIn(sid, [c["session_id"] for c in cli("--status")["sessions"]])

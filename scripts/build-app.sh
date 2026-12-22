@@ -8,10 +8,13 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 if [[ "${1:-}" == --universal ]]; then
   scripts/dependencies.sh
   scripts/bundle-runtime.sh "$APP"
+  pids=()
   for arch in arm64 x86_64; do
     swiftc -F build/deps/sparkle -framework Sparkle -Xlinker -rpath -Xlinker @executable_path/../Frameworks -O -parse-as-library -swift-version 5 -target "$arch-apple-macos14.0" \
-      -o "build/UsageGuard-$arch" app/Sources/*.swift
+      -o "build/UsageGuard-$arch" app/Sources/*.swift &
+    pids+=($!)
   done
+  for pid in "${pids[@]}"; do wait "$pid"; done
   lipo -create build/UsageGuard-{arm64,x86_64} -output "$APP/Contents/MacOS/UsageGuard"
 else
 swiftc -O -parse-as-library -swift-version 5 -target "$(uname -m)-apple-macos14.0" \
@@ -26,8 +29,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleDisplayName</key><string>Usage Guard</string>
   <key>CFBundleExecutable</key><string>UsageGuard</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.3.0</string>
-  <key>CFBundleVersion</key><string>3</string>
+  <key>CFBundleShortVersionString</key><string>0.4.0</string>
+  <key>CFBundleVersion</key><string>4</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
 </dict></plist>

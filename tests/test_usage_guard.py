@@ -45,12 +45,17 @@ def assistant_line(ts, text):
 
 
 class GuardTestCase(unittest.TestCase):
+    # Most tests pin down strict mode and early hard stops, which are opt-in; None keeps the defaults.
+    policy = dict(five_hour_threshold=95, seven_day_threshold=95, strict=True, settle_after=0)
+
     def setUp(self):
         self.home = tempfile.mkdtemp(prefix="usage-guard-test-")
         self.paths = ug.Paths(self.home)
         self.logs = os.path.join(self.home, ".t3", "userdata", "logs", "provider")
         os.makedirs(self.logs)
         os.makedirs(self.paths.dir)
+        if self.policy:
+            ug.update_policy(self.paths, **self.policy)
 
     def tearDown(self):
         shutil.rmtree(self.home)
@@ -169,15 +174,13 @@ class Evaluate(GuardTestCase):
 
     def test_custom_threshold(self):
         self.write_log("a", [t3_event_line(NOW - 60, five=0.81)])
-        ug.set_threshold(self.paths, 80)
+        ug.update_policy(self.paths, five_hour_threshold=80)
         self.assertTrue(ug.evaluate(self.paths, NOW)["blocking"])
 
-    def test_invalid_threshold_falls_back_to_default(self):
+    def test_invalid_legacy_threshold_is_ignored(self):
         for bad in ("abc", "0", "150", ""):
             self.write_file(self.paths.threshold, bad)
-            self.assertEqual(ug.get_threshold(self.paths), ug.DEFAULT_THRESHOLD, bad)
-        with self.assertRaises(ValueError):
-            ug.set_threshold(self.paths, 0)
+            self.assertIsNone(ug.legacy_threshold(self.paths), bad)
 
     def test_fresher_snapshot_beats_t3(self):
         self.write_log("a", [t3_event_line(NOW - 600, five=0.20)])
@@ -242,7 +245,7 @@ class Pause(GuardTestCase):
         s = ug.evaluate(self.paths, NOW)
         self.assertTrue(s["blocking"])
         self.assertFalse(s["using_overage"])
-        self.assertIn("plan window exhausted", s["reasons"][0])
+        self.assertIn("5h limit used up", s["reasons"][0])
 
     def test_timed_pause_ignores_expired_full_window(self):
         ug.update_policy(self.paths, strict=False)  # strict would block the expired reading itself
@@ -411,14 +414,14 @@ class Subprocess(GuardTestCase):
         # Heartbeat/log writes fail, but the decision must still be made.
         shutil.rmtree(self.paths.dir)
         self.write_file(self.paths.dir, "not a dir")
-        self.write_log("a", [t3_event_line(time.time() - 60, five=0.99, five_reset=time.time() + 3600)])
+        self.write_log("a", [t3_event_line(time.time() - 60, five=1.0, five_reset=time.time() + 3600)])
         r = self.run_script(self.interpreters()[0])
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIs(json.loads(r.stdout)["continue"], False)
 
 
 class InternalError(GuardTestCase):
-    """An internal error fails closed in strict mode (the default) and open with --strict off."""
+    """An internal error fails closed in strict mode and open without it (the default)."""
 
     def crash(self):
         import io
@@ -445,10 +448,9 @@ class InternalError(GuardTestCase):
         ug.update_policy(self.paths, strict=False)
         self.assertEqual(self.crash(), "")
 
-    def test_corrupt_policy_file_still_blocks_on_internal_error(self):
-        os.makedirs(self.paths.account_dir)
+    def test_corrupt_policy_file_gets_the_default(self):
         self.write_file(self.paths.policy, "{not json")
-        self.assertIs(json.loads(self.crash())["continue"], False)
+        self.assertEqual(self.crash(), "")
 
 
 class Performance(GuardTestCase):

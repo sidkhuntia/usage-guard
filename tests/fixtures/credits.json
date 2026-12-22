@@ -1,0 +1,187 @@
+{
+ "account_id": "default",
+ "blocking": false,
+ "credits_allowed": true,
+ "data_issue": null,
+ "data_ts": 1797973040.0,
+ "five_hour_threshold": 100.0,
+ "heartbeat": {
+  "cwd": "/Users/me/work/helper",
+  "decision": "allow",
+  "event": "UserPromptSubmit",
+  "scope": null,
+  "session_id": "helper",
+  "source": "t3",
+  "test_override": false,
+  "ts": 1797973060.746121
+ },
+ "last_block": null,
+ "now": 1797973070.746121,
+ "paid_usd": null,
+ "paused": false,
+ "paused_until": null,
+ "protection_blocking": false,
+ "provider": "claude",
+ "reasons": [],
+ "refresh_available": false,
+ "resume_at": null,
+ "sessions": [
+  {
+   "block_reason": null,
+   "blocked": false,
+   "cost_usd": 7.1,
+   "cwd": "/Users/me/work/chat-a",
+   "first_prompt": "go",
+   "first_seen": 1797973050.746121,
+   "helpers_cost_usd": 0.0,
+   "helpers_working": 1,
+   "last_prompt": 1797973050.746121,
+   "last_seen": 1797973060.746121,
+   "paid_usd": null,
+   "phase": "working",
+   "rules": {
+    "budget_usd": null,
+    "exempt": false,
+    "no_credits": false
+   },
+   "session_id": "chat-a",
+   "title": "Refactor billing and move invoices to the new ledger"
+  },
+  {
+   "block_reason": null,
+   "blocked": false,
+   "cost_usd": 4.3,
+   "cwd": "/Users/me/work/chat-c",
+   "first_prompt": "go",
+   "first_seen": 1797973030.746121,
+   "helpers_cost_usd": 0,
+   "helpers_working": 0,
+   "last_prompt": 1797973030.746121,
+   "last_seen": 1797973030.746121,
+   "paid_usd": null,
+   "phase": "working",
+   "rules": {
+    "budget_usd": 20.0,
+    "exempt": false,
+    "no_credits": false
+   },
+   "session_id": "chat-c",
+   "title": "Fix the flaky login test in CI"
+  },
+  {
+   "block_reason": "chat budget reached: est. $5.02 / $5.00",
+   "blocked": true,
+   "cost_usd": 5.02,
+   "cwd": "/Users/me/work/chat-b",
+   "first_prompt": "go",
+   "first_seen": 1797972590.746121,
+   "helpers_cost_usd": 0,
+   "helpers_working": 0,
+   "last_prompt": 1797972590.746121,
+   "last_seen": 1797972590.746121,
+   "paid_usd": null,
+   "phase": "idle",
+   "rules": {
+    "budget_usd": 5.0,
+    "exempt": false,
+    "no_credits": false
+   },
+   "session_id": "chat-b",
+   "title": "Compare usage tracking apps"
+  },
+  {
+   "block_reason": null,
+   "blocked": false,
+   "cost_usd": 3.6,
+   "cwd": "/Users/me/work/chat-d",
+   "first_prompt": "go",
+   "first_seen": 1797971570.746121,
+   "helpers_cost_usd": 0,
+   "helpers_working": 0,
+   "last_prompt": 1797971570.746121,
+   "last_seen": 1797971570.746121,
+   "paid_usd": null,
+   "phase": "idle",
+   "rules": {
+    "budget_usd": null,
+    "exempt": false,
+    "no_credits": false
+   },
+   "session_id": "chat-d",
+   "title": "Project kickoff requirements"
+  },
+  {
+   "block_reason": null,
+   "blocked": false,
+   "cost_usd": 0.4,
+   "cwd": "/Users/me/work/chat-e",
+   "first_prompt": "go",
+   "first_seen": 1797970370.746121,
+   "helpers_cost_usd": 0,
+   "helpers_working": 0,
+   "last_prompt": 1797970370.746121,
+   "last_seen": 1797970370.746121,
+   "paid_usd": null,
+   "phase": "idle",
+   "rules": {
+    "budget_usd": null,
+    "exempt": false,
+    "no_credits": false
+   },
+   "session_id": "chat-e",
+   "title": "Install script for Mac"
+  },
+  {
+   "block_reason": null,
+   "blocked": false,
+   "cost_usd": 0.4,
+   "cwd": "/Users/me/work/chat-f",
+   "first_prompt": "go",
+   "first_seen": 1797970070.746121,
+   "helpers_cost_usd": 0,
+   "helpers_working": 0,
+   "last_prompt": 1797970070.746121,
+   "last_seen": 1797970070.746121,
+   "paid_usd": null,
+   "phase": "idle",
+   "rules": {
+    "budget_usd": null,
+    "exempt": false,
+    "no_credits": false
+   },
+   "session_id": "chat-f",
+   "title": "Portfolio copy edits"
+  }
+ ],
+ "settle_after": 3600.0,
+ "settled": [],
+ "seven_day_threshold": 100.0,
+ "source": "t3",
+ "strict": false,
+ "threshold": 100.0,
+ "usage_api": false,
+ "usage_api_error": null,
+ "using_overage": true,
+ "version": 5,
+ "windows": [
+  {
+   "expired": false,
+   "label": "5h",
+   "name": "five_hour",
+   "resets_at": 1797979370.746121,
+   "threshold": 100.0,
+   "used_pct": 100.0
+  },
+  {
+   "expired": false,
+   "label": "7d",
+   "name": "seven_day",
+   "resets_at": 1798405070.746121,
+   "threshold": 100.0,
+   "used_pct": 31.0
+  }
+ ],
+ "would_block": false,
+ "wrap_up_five_hour": 90.0,
+ "wrap_up_seven_day": 95.0
+}

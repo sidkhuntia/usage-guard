@@ -23,7 +23,7 @@ SETTINGS="$WORK/.e2e-settings.json"
 import json, sys
 path, cmd = sys.argv[1], sys.argv[2]
 hooks = {}
-for event in ("UserPromptSubmit", "PreToolUse", "PostToolBatch"):
+for event in ("UserPromptSubmit", "PreToolUse", "PostToolBatch", "Stop"):
     entry = {"hooks": [{"type": "command", "command": cmd, "timeout": 10}]}
     if event == "PreToolUse":
         entry = dict(matcher="*", **entry)

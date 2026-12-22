@@ -19,7 +19,7 @@ if setup status; then exit 1; fi
 setup install
 setup install
 setup status
-"$app/Contents/MacOS/UsageGuard" --render "$work/panel.png" tests/fixtures/ok.json
+"$app/Contents/MacOS/UsageGuard" --render "$work/panel.png" tests/fixtures/room.json
 test -s "$work/panel.png"
 codesign --verify --deep --strict "$app"
 archs=$(lipo -archs "$app/Contents/MacOS/UsageGuard")
@@ -45,7 +45,9 @@ assert "run-python" in cmd
 payload = {"hook_event_name":"UserPromptSubmit","session_id":"package-test","prompt":"hello"}
 reading(20)
 assert not invoke(cmd, payload).strip()
-reading(95)
+reading(92)
+assert "Wrap up now" in invoke(cmd, payload)
+reading(100)
 stop = json.loads(invoke(cmd, payload))
 assert stop["continue"] is False
 assert "run-python" in stop["stopReason"]
@@ -59,6 +61,7 @@ PYTHON
 rm "$HOME/.claude/settings.json"
 setup install
 setup status
+if [ "$(grep -c "usage-guard.py" "$HOME/.claude/settings.json")" -ne 4 ]; then exit 1; fi
 setup uninstall
 cat > "$HOME/.claude/settings.json" <<JSON
 {"hooks":{"UserPromptSubmit":[{"hooks":[{"command":"/usr/bin/python3 '$HOME/.claude/hooks/usage-guard.py'","type":"command"}]}]},"statusLine":{"type":"command","command":"/usr/bin/python3 '$HOME/.claude/usage-guard/statusline-snapshot.py'"}}

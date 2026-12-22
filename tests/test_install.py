@@ -64,7 +64,7 @@ class InstallTest(Base):
         hook = os.path.join(self.home, ".claude", "hooks", "usage-guard.py")
         self.assertTrue(os.access(hook, os.X_OK))
         s = self.load()
-        self.assertEqual(sorted(s["hooks"]), ["PostToolBatch", "PreToolUse", "UserPromptSubmit"])
+        self.assertEqual(sorted(s["hooks"]), ["PostToolBatch", "PreToolUse", "Stop", "UserPromptSubmit"])
         cmd = s["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
         self.assertEqual(shlex.split(cmd), ["/usr/bin/python3", hook])  # path with space stays one arg
         self.assertTrue(os.path.isdir(os.path.join(self.home, "Applications", "Usage Guard.app")))
@@ -72,8 +72,8 @@ class InstallTest(Base):
 
         self.run_script("install.sh")  # idempotent
         s = self.load()
-        self.assertEqual(len(self.guard_entries(s)), 3)
-        self.assertEqual(sorted(s["hooks"]), ["PostToolBatch", "PreToolUse", "UserPromptSubmit"])
+        self.assertEqual(len(self.guard_entries(s)), 4)
+        self.assertEqual(sorted(s["hooks"]), ["PostToolBatch", "PreToolUse", "Stop", "UserPromptSubmit"])
 
         self.run_script("uninstall.sh")
         self.assertEqual(self.guard_entries(self.load()), [])
@@ -93,7 +93,7 @@ class InstallTest(Base):
         s = self.load()
         self.assertEqual(s["theme"], "dark")
         self.assertEqual(s["hooks"]["PreToolUse"][0], other)
-        self.assertEqual(len(self.guard_entries(s)), 3)
+        self.assertEqual(len(self.guard_entries(s)), 4)
         baks = [f for f in os.listdir(os.path.dirname(self.settings)) if f.startswith("settings.json.bak-")]
         self.assertTrue(baks)
         self.run_script("uninstall.sh")

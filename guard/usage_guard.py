@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Usage guard: stop Claude Code before it spends paid usage credits.
+"""Usage guard: help Claude Code finish cleanly before a plan limit, and stop it before paid credits.
 
-Hook mode (no arguments): installed on UserPromptSubmit, PreToolUse and
-PostToolBatch. Reads the freshest 5h / 7d plan usage and, at or above a window's
-stop percentage, once a window is exhausted or overage is in use, or (strict mode)
-when the reading is missing/partial/stale/invalid, prints {"continue": false, ...}.
+Hook mode (no arguments): installed on UserPromptSubmit, PreToolUse, PostToolBatch and Stop.
+Reads the freshest 5h / 7d plan usage. From a window's wrap-up level it asks Claude to finish the
+current step and save its work. Once a window is used up (or overage is reported) while paid credits
+are blocked, it prints {"continue": false, ...}. Stop only records that a turn ended.
 
 Usage sources, freshest wins:
   t3          T3 Code provider logs: the SDK's `rate_limit_event`.
@@ -14,30 +14,38 @@ Usage sources, freshest wins:
               USAGE_API_FRESH_SECONDS. It reads the token, never refreshes or stores it. `--usage-api off`
               turns it off.
 
-Wind-down: while a window is within WIND_DOWN_MARGIN points of the level that will stop a chat,
-UserPromptSubmit (every prompt) and PostToolBatch (once per window per chat) add context asking
-Claude to wrap up before the stop.
+Wrap-up: from the wrap-up level (default 5h 90%, 7d 95%) UserPromptSubmit (every prompt) and
+PostToolBatch (once per window per chat) add context asking Claude to finish cleanly. A pause or an
+exempt chat skips it; a chat that was already asked is then told to carry on.
 
-Settled chats: `--session SID --settle` or `--settle-idle [SECONDS]` hide chats from --status until
-their next hook event. Rules and estimated cost are kept.
+Settled chats: hidden from --status until the user sends that chat a new message. `--session SID
+--settle` settles one now; every chat settles itself after `--settle-after` idle seconds (default
+3600) unless a chat rule is stopping it or it is waiting for a limit to reset. Rules and estimated
+cost are kept, and limits still apply.
+
+Helper chats: a T3 Code session whose first message came from another T3 thread's agent is folded
+into that thread's chat in --status and follows its exempt / no_credits rules.
 
 CLI (used by the menu bar app):
   --status                 print the current state as JSON
   --pause SECONDS|reset    pause blocking for SECONDS, or until the blocking window resets
   --pause forever          pause with no end (shown as a warning)
   --resume                 remove any pause
-  --five-hour PERCENT      stop percentage for the 5h window (default 95)
-  --seven-day PERCENT      stop percentage for the 7d window (default 95)
-  --threshold PERCENT      legacy: set both stop percentages
+  --wrap-five-hour PERCENT ask Claude to wrap up from this 5h usage (default 90)
+  --wrap-seven-day PERCENT ask Claude to wrap up from this 7d usage (default 95)
+  --five-hour PERCENT      optional early hard stop for the 5h window (default 100: none)
+  --seven-day PERCENT      optional early hard stop for the 7d window (default 100: none)
+  --threshold PERCENT      set both early hard stops
   --credits allow|block    may Claude spend paid credits? (default block)
   --strict on|off          block when usage data is missing/partial/stale/invalid/expired
-                           or the guard hits an internal error (default on)
+                           or the guard hits an internal error (default off)
   --usage-api on|off       fetch usage from Anthropic when local readings are stale (default on)
                            (policy flags can be combined in one call)
   --session SID --set no_credits on|off | budget N|off | exempt on|off | clear
                            per-chat rules (see below)
-  --session SID --settle   hide a chat from --status until it is active again
-  --settle-idle [SECONDS]  settle every chat idle for SECONDS (default 3600) that isn't stopped
+  --session SID --settle   hide a chat from --status until its next message
+  --session SID --unsettle show a settled chat again
+  --settle-after SECONDS   settle chats by themselves after this long idle (0: never)
 
 Per-chat rules, stored in ~/.claude/usage-guard/sessions/<session_id>.json and set from
 inside a chat with `!guard ...` (see HELP_TEXT) or from the app:
@@ -45,19 +53,18 @@ inside a chat with `!guard ...` (see HELP_TEXT) or from the app:
               (default 98) or overage is in use, even when the global guard is paused/Off
   budget_usd  stop the chat once its estimated API-price cost (subagents included) reaches it;
               an estimate from token counts, not your bill (subscription usage is not charged per token)
-  exempt      skip early percentage stops only (protection and chat rules still apply)
+  exempt      keep going: skip wrap-up requests and early stops (protection and chat rules still apply)
 Rules belong to one session_id: a forked chat is a new session and starts without them.
 
-Policy (what to stop on) lives in
-~/.claude/usage-guard/providers/claude/accounts/default/policy.json. Without that file the
-legacy ~/.claude/usage-guard/threshold seeds both percentages; credits default to block and
-strict to on. Pause / Off / exempt relax the early percentages ONLY. They never lift a
-strict data stop or the credit stop (an active window at >=100% or reported overage while
-credits are blocked). Per-chat no-credits is stricter than a global `--credits allow`.
+Policy lives in ~/.claude/usage-guard/providers/claude/accounts/default/policy.json. Version 1
+files stopped at their percentages; those become the wrap-up levels, and strict returns to its
+new default. Pause / exempt relax wrap-up requests and early stops ONLY. They never lift a strict
+data stop or the credit stop (an active window at >=100% or reported overage while credits are
+blocked). Per-chat no-credits is stricter than a global `--credits allow`.
 Other state in ~/.claude/usage-guard/: pause (or legacy `disable`), guard.log, heartbeat.json,
 last_block.json, snapshot.json.
-Strict (default): any internal error or unreliable reading stops the action and is logged;
-`--strict off` and `!guard` still work. With strict off the hook fails open.
+With strict on, any internal error or unreliable reading stops the action; `--strict off` and
+`!guard` still work. With strict off (default) the hook fails open and the app shows a warning.
 Compatible with the macOS system Python (3.9).
 """
 import calendar
@@ -83,8 +90,10 @@ try:
 except ImportError:  # not on Windows; the guard is macOS-only, but fail open
     fcntl = None
 
-VERSION = 4
-DEFAULT_THRESHOLD = 95.0
+VERSION = 5
+NO_EARLY_STOP = 100.0         # an early hard stop of 100 means none: the credit stop decides
+DEFAULT_WRAP_UP = {"five_hour": 90.0, "seven_day": 95.0}
+V1_DEFAULT_THRESHOLD = 95.0
 PROVIDER = "claude"
 ACCOUNT_ID = "default"
 STALE_SECONDS = 15 * 60       # strict: a reading older than this is stale
@@ -107,10 +116,12 @@ USAGE_API_RETRY_SECONDS = 60       # minimum gap between fetch attempts
 USAGE_API_BACKOFF_MAX = 15 * 60    # failures back off exponentially up to this
 USAGE_API_TIMEOUT = 4.0
 KEYCHAIN_SERVICE = "Claude Code-credentials"
-# Points below a chat's stop level where Claude is asked to wind down. The 7-day window moves
-# slowly, so its band is narrower to avoid nagging for days.
-WIND_DOWN_MARGIN = {"five_hour": 10.0, "seven_day": 5.0}
-SETTLE_IDLE_SECONDS = 3600
+STOP_LEAD = 5.0               # a hard stop at or below the wrap-up level is announced this many points early
+SETTLE_AFTER_SECONDS = 3600
+TURN_LIVE_SECONDS = 10 * 60   # an open turn with no hook for this long (interrupted, crashed) isn't working
+HOLD_MAX_SECONDS = 5 * 3600   # a chat cut short by a limit waits at most this long before it can settle
+T3_THREAD_RE = re.compile(r"^[A-Za-z0-9-]{8,64}$")
+T3_AGENT_PROMPT_RE = re.compile(r'^\[T3 Code: the agent in T3 thread "([A-Za-z0-9-]{8,64})" sent this message[^\]]*\]\s*')
 
 
 class Paths(object):
@@ -135,6 +146,7 @@ class Paths(object):
         self.no_credit_threshold = os.path.join(self.dir, "no_credit_threshold")
         self.default_rules = os.path.join(self.dir, "default_rules.json")
         self.sessions = os.path.join(self.dir, "sessions")
+        self.threads = os.path.join(self.dir, "threads")  # T3 thread id -> session id
         self.t3_glob = os.path.join(home, ".t3", "userdata", "logs", "provider", "events.*")
 
 
@@ -502,63 +514,67 @@ def valid_percent(value):
     return v if v is not None and 1.0 <= v <= 100.0 else None
 
 
-def get_threshold(paths):
-    """Legacy global threshold file; seeds the policy percentages when there is no policy."""
-    try:
-        with open(paths.threshold) as f:
-            value = float(f.read().strip())
-    except (OSError, ValueError):
-        return DEFAULT_THRESHOLD
-    return valid_percent(value) or DEFAULT_THRESHOLD
+def legacy_threshold(paths):
+    """The oldest format: one percentage in a file. None when unset or invalid."""
+    text = read_text(paths.threshold)
+    return valid_percent(text.strip()) if text else None
 
 
 def load_policy(paths):
-    """Effective policy. Each field falls back on its own, always toward the protective side:
-    percentages -> legacy threshold file -> 95, credits -> block, strict -> on.
-    A missing, corrupt or hand-edited file can never switch protection off."""
+    """Effective policy. Each field falls back on its own; credits always fall back to blocked."""
     stored = read_json(paths.policy)
     if not isinstance(stored, dict):
         stored = {}
-    legacy = get_threshold(paths)
+    if stored.get("version") != 2:
+        stored = migrate_policy(stored, legacy_threshold(paths))
+    settle_after = finite_number(stored.get("settle_after"))
     return {
-        "five_hour_threshold": valid_percent(stored.get("five_hour_threshold")) or legacy,
-        "seven_day_threshold": valid_percent(stored.get("seven_day_threshold")) or legacy,
+        "wrap_up_five_hour": valid_percent(stored.get("wrap_up_five_hour")) or DEFAULT_WRAP_UP["five_hour"],
+        "wrap_up_seven_day": valid_percent(stored.get("wrap_up_seven_day")) or DEFAULT_WRAP_UP["seven_day"],
+        "five_hour_threshold": valid_percent(stored.get("five_hour_threshold")) or NO_EARLY_STOP,
+        "seven_day_threshold": valid_percent(stored.get("seven_day_threshold")) or NO_EARLY_STOP,
         "credits_allowed": stored.get("credits_allowed") is True,
-        "strict": stored.get("strict") is not False,
+        "strict": stored.get("strict") is True,
         "usage_api": stored.get("usage_api") is not False,
+        "settle_after": settle_after if settle_after is not None and settle_after >= 0 else SETTLE_AFTER_SECONDS,
     }
+
+
+def migrate_policy(old, legacy):
+    """Version 1 stopped at its percentages. A level the user chose becomes the wrap-up level; the old
+    default doesn't count as a choice. Strict was on by default, so its stored value isn't one either."""
+    new = {"credits_allowed": old.get("credits_allowed"), "usage_api": old.get("usage_api")}
+    for name in REQUIRED_WINDOWS:
+        level = valid_percent(old.get(name + "_threshold")) or legacy
+        if level is not None and level != V1_DEFAULT_THRESHOLD:
+            new["wrap_up_" + name] = level
+    return new
 
 
 def save_policy(paths, policy):
     os.makedirs(paths.account_dir, exist_ok=True)
-    out = {"version": 1, "provider": PROVIDER, "account_id": ACCOUNT_ID}
-    out.update((k, policy[k]) for k in ("five_hour_threshold", "seven_day_threshold",
-                                        "credits_allowed", "strict", "usage_api"))
-    write_json_atomic(paths.policy, out)
+    write_json_atomic(paths.policy, dict(policy, version=2, provider=PROVIDER, account_id=ACCOUNT_ID))
 
 
-def update_policy(paths, five_hour=None, seven_day=None, credits_allowed=None, strict=None, usage_api=None):
+def update_policy(paths, **changes):
     """Validate every given field, then write them all (or none). Raises ValueError."""
     policy = load_policy(paths)
-    for key, value in (("five_hour_threshold", five_hour), ("seven_day_threshold", seven_day)):
-        if value is not None:
-            v = valid_percent(value)
-            if v is None:
-                raise ValueError("threshold must be a number between 1 and 100")
-            policy[key] = v
-    if credits_allowed is not None:
-        policy["credits_allowed"] = bool(credits_allowed)
-    if strict is not None:
-        policy["strict"] = bool(strict)
-    if usage_api is not None:
-        policy["usage_api"] = bool(usage_api)
+    for key, value in changes.items():
+        if key not in policy:
+            raise ValueError("unknown setting: %s" % key)
+        if isinstance(policy[key], bool):
+            value = bool(value)
+        elif key == "settle_after":
+            value = finite_number(value)
+            if value is None or value < 0:
+                raise ValueError("settle-after must be a number of seconds, 0 or more")
+        else:
+            value = valid_percent(value)
+            if value is None:
+                raise ValueError("percentages must be a number between 1 and 100")
+        policy[key] = value
     save_policy(paths, policy)
     return policy
-
-
-def set_threshold(paths, value):
-    """Legacy: one percentage for both windows."""
-    update_policy(paths, five_hour=value, seven_day=value)
 
 
 def get_pause(paths, now):
@@ -669,7 +685,7 @@ def _evaluate(paths, now, override, failure):
                             "threshold": limit, "resets_at": resets_at, "expired": expired})
             if expired:
                 continue
-            if pct >= limit:
+            if pct >= limit and limit < NO_EARLY_STOP:
                 early.append("%s window at %.0f%% (resets in %s)" % (
                     label, pct, fmt_span(resets_at - now) if resets_at else "?"))
                 if resets_at:
@@ -679,14 +695,15 @@ def _evaluate(paths, now, override, failure):
                 if resets_at:
                     exhausted_resets.append(resets_at)
 
-    # What no pause, Off or exempt lifts: unreliable data (strict) and the stop on paid credits.
+    # What no pause or exempt lifts: unreliable data (strict) and the stop on paid credits.
     protection = []
     if data_stop:
         protection.append("usage data unreliable: %s" % data_issue)
     credit_stop = False
     if not credits_allowed and (using_overage or exhausted):
         credit_stop = True
-        reason = "already using overage / usage credits" if using_overage else "plan window exhausted"
+        reason = "already using overage / usage credits" if using_overage \
+            else "%s limit used up" % " and ".join(exhausted)
         if paused:
             reason += " (a timed pause doesn't allow paid credits)" if paused_until is not None \
                 else " (Off doesn't allow paid credits)"
@@ -702,6 +719,9 @@ def _evaluate(paths, now, override, failure):
         "threshold": min(five_limit, seven_limit),  # legacy single value
         "five_hour_threshold": five_limit,
         "seven_day_threshold": seven_limit,
+        "wrap_up_five_hour": policy["wrap_up_five_hour"],
+        "wrap_up_seven_day": policy["wrap_up_seven_day"],
+        "settle_after": policy["settle_after"],
         "credits_allowed": credits_allowed,
         "strict": strict,
         "usage_api": policy["usage_api"],
@@ -736,9 +756,8 @@ def cli_command():
 
 def block_message(status):
     parts = ["Usage guard: stopping to avoid spending usage credits. " + "; ".join(status["reasons"]) + ". "]
-    parts.append("Stops at 5h %.0f%% / 7d %.0f%%. " % (status["five_hour_threshold"], status["seven_day_threshold"]))
     if status["resume_at"]:
-        parts.append("Resumes automatically after the window resets. ")
+        parts.append("Resumes automatically in %s. " % fmt_span(status["resume_at"] - status["now"]))
     cmd = cli_command()
     if status["strict"] and status["data_issue"]:
         if status.get("refresh_available"):
@@ -747,8 +766,9 @@ def block_message(status):
     if not status["credits_allowed"] and (status["using_overage"] or any(
             w["used_pct"] >= 100.0 and not w["expired"] for w in status["windows"])):
         parts.append("To allow paid credits: %s --credits allow. " % cmd)
-    parts.append("To skip the early stop, use the Usage Guard menu bar app (Pause), or run: %s --pause 3600" % cmd)
-    return "".join(parts)
+    if not status["protection_blocking"]:
+        parts.append("To skip the early stop, pause in the Usage Guard menu bar app, or run: %s --pause 3600" % cmd)
+    return "".join(parts).strip()
 
 
 # ---------------------------------------------------------------- test override
@@ -1004,17 +1024,69 @@ def update_meter(paths, st, now):
     return before != json.dumps(meter, sort_keys=True)
 
 
+def is_automated(prompt):
+    """A prompt no person typed: another T3 agent's message or a background-task notification."""
+    return bool(T3_AGENT_PROMPT_RE.match(prompt)) or prompt.lstrip().startswith("<task-notification>")
+
+
 def fill_identity(st, hook_input, now):
     st["last_seen"] = now
-    st.pop("settled_at", None)  # any activity brings a settled chat back
     for key in ("cwd", "transcript_path"):
         if hook_input.get(key) and isinstance(hook_input[key], str):
             st[key] = hook_input[key]
-    prompt = hook_input.get("prompt")
-    if not st.get("first_prompt") and isinstance(prompt, str) and prompt.strip() \
-            and not is_guard_command(prompt):
-        st["first_prompt"] = " ".join(prompt.split())[:80]
+    prompt = hook_input.get("prompt") if hook_input.get("hook_event_name") == "UserPromptSubmit" else None
+    if isinstance(prompt, str) and prompt.strip():
+        if not is_automated(prompt):
+            st.pop("settled_at", None)  # only the user's own message brings a settled chat back
+        if not is_guard_command(prompt):
+            st["last_prompt"] = now
+            if not st.get("first_prompt"):
+                sent_by = T3_AGENT_PROMPT_RE.match(prompt)
+                if sent_by:
+                    st["parent_thread"] = sent_by.group(1)
+                    prompt = prompt[sent_by.end():]
+                st["first_prompt"] = " ".join(prompt.split())[:80]
     read_title(st)
+
+
+def claim_thread(paths, st, thread, now):
+    """Record which session a T3 thread is, so its helpers can find it. A `claude` started inside a
+    working chat inherits that chat's thread id, so it counts as a helper instead of taking over."""
+    if not thread or st.get("t3_thread") == thread or st.get("parent_thread") == thread:
+        return
+    path = os.path.join(paths.threads, thread)
+    owner = read_text(path)
+    if valid_session_id(owner) and owner != st["session_id"] \
+            and chat_phase(load_session(paths, owner, now), now) in ("working", "wrapping"):
+        st["parent_thread"] = thread
+        return
+    st["t3_thread"] = thread
+    try:
+        os.makedirs(paths.threads, exist_ok=True)
+        tmp = os.path.join(paths.threads, ".%s.%d" % (thread, os.getpid()))
+        with open(tmp, "w") as f:
+            f.write(st["session_id"])
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def effective_rules(paths, st):
+    """This chat's rules, plus exempt / no_credits from the chat that started it (T3 helpers)."""
+    rules, seen = dict(st["rules"]), {st["session_id"]}
+    parent = st.get("parent_thread")
+    while isinstance(parent, str) and T3_THREAD_RE.match(parent):
+        sid = read_text(os.path.join(paths.threads, parent))
+        if not valid_session_id(sid) or sid in seen:
+            break
+        seen.add(sid)
+        up = read_json(session_path(paths, sid))
+        if not isinstance(up, dict) or not isinstance(up.get("rules"), dict):
+            break
+        for key in ("exempt", "no_credits"):
+            rules[key] = bool(rules[key] or up["rules"].get(key))
+        parent = up.get("parent_thread")
+    return rules
 
 
 def read_title(st):
@@ -1040,7 +1112,7 @@ def get_no_credit_threshold(paths):
 
 def chat_block_reason(paths, st, status, override=None):
     """Why this chat's own rules stop it right now, or None. Independent of pause/Off/exempt."""
-    rules = st["rules"]
+    rules = effective_rules(paths, st)
     limit = get_no_credit_threshold(paths)
     budget = rules.get("budget_usd")
     if override:
@@ -1060,70 +1132,124 @@ def chat_block_reason(paths, st, status, override=None):
     return None
 
 
-def chat_stop_level(paths, st, status, name):
+def chat_stop_level(paths, rules, status, name):
     """Lowest usage % of window `name` at which this chat will be stopped, or None if nothing will."""
     levels = []
-    if not status["paused"] and not st["rules"]["exempt"]:
-        levels.append(window_limit(name, status["five_hour_threshold"], status["seven_day_threshold"]))
-    if st["rules"]["no_credits"]:
+    early = window_limit(name, status["five_hour_threshold"], status["seven_day_threshold"])
+    if early < NO_EARLY_STOP:
+        levels.append(early)
+    if rules["no_credits"]:
         levels.append(get_no_credit_threshold(paths))
     if not status["credits_allowed"]:
         levels.append(100.0)
     return min(levels) if levels else None
 
 
-def wind_down_windows(paths, st, status):
-    """Live windows within their wind-down margin of this chat's stop level, as (window, stop)."""
+def wrap_up_windows(paths, rules, status):
+    """Live windows at or past their wrap-up level but not yet stopped, as (window, stop or None)."""
     near = []
     for w in status["windows"]:
-        margin = WIND_DOWN_MARGIN.get(w["name"])
-        if margin is None or w["expired"]:
+        if w["name"] not in REQUIRED_WINDOWS or w["expired"]:
             continue
-        stop = chat_stop_level(paths, st, status, w["name"])
-        if stop is not None and stop - margin <= w["used_pct"] < stop:
+        stop = chat_stop_level(paths, rules, status, w["name"])
+        level = status["wrap_up_" + w["name"]]
+        if stop is not None and stop <= level:
+            level = stop - STOP_LEAD
+        if level <= w["used_pct"] < (100.0 if stop is None else stop):
             near.append((w, stop))
     return near
 
 
-def wind_down_text(near, now):
+def wrap_up_text(near, now):
     parts = []
     for w, stop in near:
         reset = " (resets in %s)" % fmt_span(w["resets_at"] - now) if w["resets_at"] else ""
-        parts.append("the %s window is at %.0f%% and this chat stops at %.0f%%%s" % (
-            w["label"], w["used_pct"], stop, reset))
-    return ("Usage guard: %s. Wind down before the stop: finish the current step, don't start large new "
-            "work, save or commit what's done, and leave a short note of what remains." % "; ".join(parts))
+        end = "paid credits start at 100%" if stop is None else "this chat stops at %.0f%%" % stop
+        parts.append("the %s window is at %.0f%% and %s%s" % (w["label"], w["used_pct"], end, reset))
+    return ("Usage guard: %s. Wrap up now: finish the current step, don't start large new work, "
+            "save or commit what's done, and leave a short note of what remains." % "; ".join(parts))
 
 
-def wind_down_notice(paths, st, status, event, now):
-    """Context to add for this hook event, or None. Marks windows so tool batches mention each
-    window once per chat; every user prompt repeats it."""
+CARRY_ON_TEXT = ("Usage guard: the earlier request to wrap up no longer applies. "
+                 "Continue the task as normal.")
+
+
+def wrap_up_notice(paths, st, status, event, now):
+    """Context to add for this hook event, or None. Marks windows so tool batches mention each window
+    once per chat; every user prompt repeats it. Takes a request back when the user chose to keep
+    going or the window has reset."""
     if event not in ("UserPromptSubmit", "PostToolBatch"):
         return None
-    near = wind_down_windows(paths, st, status)
+    rules = effective_rules(paths, st)
+    keep_going = status["paused"] or rules["exempt"]
+    marks = st.get("wrap_up") if isinstance(st.get("wrap_up"), dict) else {}
+    near = [] if keep_going else wrap_up_windows(paths, rules, status)
     if not near:
+        if marks and (keep_going or all(reset <= now for reset in marks.values())):
+            st["wrap_up"] = {}
+            return {"context": CARRY_ON_TEXT, "system": None, "asks": False}
         return None
-    marks = st.get("wind_down") if isinstance(st.get("wind_down"), dict) else {}
     new = [(w, stop) for w, stop in near if marks.get(w["name"]) != (w["resets_at"] or 0)]
     for w, _ in new:
         marks[w["name"]] = w["resets_at"] or 0
-    st["wind_down"] = marks
+    st["wrap_up"] = marks
     if event == "PostToolBatch" and not new:
         return None
     system = None
     if new:
-        system = "Usage guard: %s. Claude was asked to wind down." % ", ".join(
-            "%s at %.0f%% (stop %.0f%%)" % (w["label"], w["used_pct"], stop) for w, stop in new)
-    return {"context": wind_down_text(near, now), "system": system}
+        system = "Usage guard: %s. Claude was asked to wrap up." % ", ".join(
+            "%s at %.0f%%" % (w["label"], w["used_pct"]) for w, _ in new)
+    return {"context": wrap_up_text(near, now), "system": system, "asks": True}
+
+
+# ---------------------------------------------------------------- turns
+
+def get_turn(st):
+    turn = st.get("turn")
+    return turn if isinstance(turn, dict) else {"state": "idle"}
+
+
+def advance_turn(st, event, decision, notice, status, now):
+    """Track what the chat's current turn is doing. States: working, idle (ended normally),
+    wrapped (ended after a wrap-up request), stopped (cut off by the guard mid-task)."""
+    turn = dict(get_turn(st))
+    if event == "Stop":
+        if turn["state"] == "stopped":
+            return
+        if turn.get("asked"):
+            resets = [r for r in (st.get("wrap_up") or {}).values() if r > now]
+            turn = {"state": "wrapped", "hold_until": min(resets) if resets else None}
+        else:
+            turn = {"state": "idle"}
+    elif decision == "command" or (decision == "block" and event == "UserPromptSubmit"):
+        return  # no work started
+    elif decision == "block":
+        turn = {"state": "stopped", "hold_until": status["resume_at"]}
+    else:
+        asked = turn.get("asked") if event != "UserPromptSubmit" else False
+        if notice:
+            asked = notice["asks"]
+        turn = {"state": "working", "asked": bool(asked)}
+    st["turn"] = turn
+
+
+def chat_phase(st, now):
+    """working, wrapping, wrapped, stopped or idle."""
+    turn = get_turn(st)
+    if turn["state"] != "working":
+        return turn["state"]
+    if now - st["last_seen"] > TURN_LIVE_SECONDS:
+        return "idle"
+    return "wrapping" if turn.get("asked") else "working"
 
 
 # ---------------------------------------------------------------- !guard commands
 
 HELP_TEXT = ("Usage guard commands for this chat:\n"
              "  !guard                      status\n"
-             "  !guard no-credits [on|off]  stop at 98% of the 5h/7d windows, even when the guard is paused/Off\n"
+             "  !guard no-credits [on|off]  stop at 98% of the 5h/7d windows, even when paid credits are allowed\n"
              "  !guard budget <5|$5|5.50|off>  stop when this chat's est. API cost (not your bill) reaches the amount\n"
-             "  !guard exempt [on|off]      skip early stops only (protection and chat rules still apply)\n"
+             "  !guard exempt [on|off]      keep going to 100%: skip wrap-up requests and early stops\n"
              "  !guard refresh              explain one-prompt recovery and possible charges\n"
              "  !guard clear                remove this chat's rules\n"
              "  !guard help                 this text\n"
@@ -1251,13 +1377,33 @@ def chat_block_message(reason):
             "(e.g. `!guard budget off`) or in the Usage Guard app." % reason)
 
 
-def chat_step(paths, hook_input, status, now):
+def decide(paths, st, status, reply, refresh, override):
+    """(decision, scope, chat reason) for one hook event. st may be None (no usable session id)."""
+    exempt = bool(st and effective_rules(paths, st)["exempt"])
+    chat_reason = chat_block_reason(paths, st, status, override) if st else None
+    if reply is not None:
+        return "command", "chat", chat_reason
+    if chat_reason:
+        return "block", "chat", chat_reason
+    if refresh:
+        return "allow-refresh", "chat", None
+    if status["protection_blocking"]:  # strict data stop / credit stop: pause and exempt don't lift it
+        return "block", "global", None
+    if status["blocking"] and not exempt:
+        return "block", "global", None
+    if status["would_block"] and not exempt:
+        return "allow-paused", "global", None
+    return "allow", None, None
+
+
+def chat_step(paths, hook_input, status, now, thread=None, override=None):
     """Per-chat part of the hook. Returns state, command reply, whether a refresh was consumed
-    and any wind-down notice."""
+    and any wrap-up notice."""
+    event = hook_input.get("hook_event_name")
     sid = hook_input.get("session_id")
     if not valid_session_id(sid):
         return None, None, False, None
-    prompt = hook_input.get("prompt") if hook_input.get("hook_event_name") == "UserPromptSubmit" else None
+    prompt = hook_input.get("prompt") if event == "UserPromptSubmit" else None
     command = isinstance(prompt, str) and is_guard_command(prompt)
     with session_lock(paths, sid) as held:
         st = load_session(paths, sid, now)
@@ -1265,6 +1411,7 @@ def chat_step(paths, hook_input, status, now):
         fresh = not os.path.exists(session_path(paths, sid))
         before = json.dumps(dict(st, last_seen=0), sort_keys=True)
         fill_identity(st, hook_input, now)
+        claim_thread(paths, st, thread, now)
         update_meter(paths, st, now)
         reply = None
         refresh = False
@@ -1278,8 +1425,10 @@ def chat_step(paths, hook_input, status, now):
                 reply = handle_command(prompt, st, status)
             else:
                 reply = "Usage guard: busy, try again in a moment."
-        elif not refresh:
-            notice = wind_down_notice(paths, st, status, hook_input.get("hook_event_name"), now)
+        decision = decide(paths, st, status, reply, refresh, override)[0]
+        if decision in ("allow", "allow-paused"):
+            notice = wrap_up_notice(paths, st, status, event, now)
+        advance_turn(st, event, decision, notice, status, now)
         changed = fresh or now - prev_seen >= 30 \
             or before != json.dumps(dict(st, last_seen=0), sort_keys=True)
         if held and changed:
@@ -1291,8 +1440,23 @@ def chat_step(paths, hook_input, status, now):
     return st, reply, refresh, notice
 
 
-def run_hook(paths, stdin_text, now=None):
-    """Return the hook's stdout text ('' to allow)."""
+def record_stop(paths, hook_input, now, thread=None):
+    """Stop hook: the turn ended. Never blocks and never checks usage."""
+    sid = hook_input.get("session_id")
+    if not valid_session_id(sid):
+        return
+    with session_lock(paths, sid) as held:
+        st = load_session(paths, sid, now)
+        fill_identity(st, hook_input, now)
+        claim_thread(paths, st, thread, now)
+        update_meter(paths, st, now)
+        advance_turn(st, "Stop", None, None, None, now)
+        if held:
+            save_session(paths, st)
+
+
+def run_hook(paths, stdin_text, now=None, thread=None):
+    """Return the hook's stdout text ('' to allow). `thread` is the T3 Code thread, if any."""
     now = time.time() if now is None else now
     try:
         hook_input = json.loads(stdin_text) if stdin_text.strip() else {}
@@ -1300,31 +1464,24 @@ def run_hook(paths, stdin_text, now=None):
             hook_input = {}
     except ValueError:
         hook_input = {}
+    if not (isinstance(thread, str) and T3_THREAD_RE.match(thread)):
+        thread = None
+    if hook_input.get("hook_event_name") == "Stop":
+        try:
+            record_stop(paths, hook_input, now, thread)
+        except Exception as e:  # bookkeeping only: it must never hold Claude up
+            log(paths, "stop error: %r" % (e,))
+        return ""
     override = active_override(paths, hook_input, now)
     status = evaluate(paths, now, override)
     st, reply, refresh, notice = None, None, False, None
     try:
-        st, reply, refresh, notice = chat_step(paths, hook_input, status, now)
+        st, reply, refresh, notice = chat_step(paths, hook_input, status, now, thread, override)
     except Exception as e:
         log(paths, "chat error: %r" % (e,))
         if status["strict"]:
             return fail_closed_output(paths, e)
-    exempt = bool(st and st["rules"]["exempt"])
-    chat_reason = chat_block_reason(paths, st, status, override) if st else None
-    if reply is not None:
-        decision, scope = "command", "chat"
-    elif chat_reason:
-        decision, scope = "block", "chat"
-    elif refresh:
-        decision, scope = "allow-refresh", "chat"
-    elif status["protection_blocking"]:  # strict data stop / credit stop: pause, Off and exempt don't lift it
-        decision, scope = "block", "global"
-    elif status["blocking"] and not exempt:
-        decision, scope = "block", "global"
-    elif status["would_block"] and not exempt:
-        decision, scope = "allow-paused", "global"
-    else:
-        decision, scope = "allow", None
+    decision, scope, chat_reason = decide(paths, st, status, reply, refresh, override)
     beat = {"ts": now, "event": hook_input.get("hook_event_name"),
             "session_id": hook_input.get("session_id"), "cwd": hook_input.get("cwd"),
             "decision": decision, "scope": scope, "source": status["source"],
@@ -1356,74 +1513,133 @@ def run_hook(paths, stdin_text, now=None):
     return json.dumps({"continue": False, "stopReason": message})
 
 
-def session_summary(paths, st, status):
+def session_summary(paths, st, status, now, helpers=()):
+    """One chat for the app. `helpers` are the T3 sessions it started, folded into it."""
     reason = chat_block_reason(paths, st, status)
+    phase = chat_phase(st, now)
+    working = [p for p in (chat_phase(h, now) for h in helpers) if p in ("working", "wrapping")]
+    if working and phase not in ("working", "wrapping"):
+        phase = "wrapping" if "wrapping" in working else "working"
+    if phase == "wrapping" and (status["paused"] or effective_rules(paths, st)["exempt"]):
+        phase = "working"  # told to carry on at its next step
     return {"session_id": st["session_id"], "title": st.get("title"), "first_prompt": st.get("first_prompt"),
             "cwd": st.get("cwd"), "cost_usd": st["meter"]["cost_usd"],  # estimated at API prices, not billed
-            "paid_usd": None, "rules": st["rules"],
-            "first_seen": st.get("first_seen"), "last_seen": st.get("last_seen"),
+            "helpers_cost_usd": round(sum(h["meter"]["cost_usd"] for h in helpers), 6),
+            "paid_usd": None, "rules": st["rules"], "phase": phase, "helpers_working": len(working),
+            "first_seen": st.get("first_seen"), "last_seen": last_active(st, helpers),
+            "last_prompt": st.get("last_prompt") or st.get("first_seen"),
             "blocked": bool(reason), "block_reason": reason}
 
 
-def list_sessions(paths, status, now):
-    found = []
+def last_active(st, helpers=()):
+    return max([st["last_seen"]] + [h["last_seen"] for h in helpers])
+
+
+def is_settled(paths, st, status, now, helpers=()):
+    """Settled by the user, or idle for long enough with nothing waiting on them."""
+    if st.get("settled_at"):
+        return True
+    if not status["settle_after"] or chat_block_reason(paths, st, status):
+        return False
+    since = [last_active(st, helpers), finite_number(st.get("kept_at")) or 0]
+    for turn in [get_turn(st)] + [get_turn(h) for h in helpers]:
+        hold = finite_number(turn.get("hold_until"))
+        if hold:
+            since.append(min(hold, st["last_seen"] + HOLD_MAX_SECONDS))
+    return now - max(since) >= status["settle_after"]
+
+
+def recent_chats(paths, now):
+    """Every session of the last SESSION_LIST_DAYS as (chat, [its helpers]), newest first."""
+    found = {}
     for path in glob.glob(os.path.join(paths.sessions, "*.json")):
         sid = os.path.basename(path)[:-5]
-        st = read_json(path)
-        if not valid_session_id(sid) or not isinstance(st, dict) or not isinstance(st.get("last_seen"), (int, float)):
+        raw = read_json(path)
+        if not valid_session_id(sid) or not isinstance(raw, dict) or finite_number(raw.get("last_seen")) is None:
             continue
-        if st.get("settled_at"):
-            continue
-        if st["last_seen"] >= now - SESSION_LIST_DAYS * 86400:
-            found.append((st["last_seen"], sid))
-    found.sort(reverse=True)
-    out = []
-    for last_seen, sid in found[:SESSION_LIST_MAX]:
+        if raw["last_seen"] >= now - SESSION_LIST_DAYS * 86400:
+            found[sid] = load_session(paths, sid, now)
+    threads = {}
+    for sid, st in sorted(found.items(), key=lambda kv: kv[1]["last_seen"]):
+        if st.get("t3_thread"):
+            threads[st["t3_thread"]] = sid  # a thread's newest session wins
+    helpers = dict((sid, []) for sid in found)
+    roots = []
+    for sid, st in found.items():
+        root, seen = sid, {sid}
+        while True:
+            up = threads.get(found[root].get("parent_thread"))
+            if up is None:
+                break
+            if up in seen:  # threads that name each other: show each rather than lose both
+                root = sid
+                break
+            seen.add(up)
+            root = up
+        if root == sid:
+            roots.append(sid)
+        else:
+            helpers[root].append(st)
+    chats = [(found[sid], helpers[sid]) for sid in roots]
+    chats.sort(key=lambda c: last_active(*c), reverse=True)
+    return chats
+
+
+def list_sessions(paths, status, now):
+    """(chats to show, settled chats), each at most SESSION_LIST_MAX."""
+    shown, settled = [], []
+    for st, helpers in recent_chats(paths, now):
+        sid = st["session_id"]
         try:
-            with session_lock(paths, sid) as held:
-                st = load_session(paths, sid, now)
-                if last_seen >= now - SESSION_REFRESH_SECONDS:
+            if is_settled(paths, st, status, now, helpers):
+                if len(settled) < SESSION_LIST_MAX:
+                    settled.append(session_summary(paths, st, status, now, helpers))
+                continue
+            if len(shown) >= SESSION_LIST_MAX:
+                continue
+            if st["last_seen"] >= now - SESSION_REFRESH_SECONDS:
+                with session_lock(paths, sid) as held:
+                    st = load_session(paths, sid, now)
                     read_title(st)
                     if update_meter(paths, st, now) and held:
                         save_session(paths, st)
-                out.append(session_summary(paths, st, status))
+            shown.append(session_summary(paths, st, status, now, helpers))
         except Exception as e:
             log(paths, "list error %s: %r" % (sid, e))
-    return out
+    return shown, settled
 
 
-def settle_session(paths, sid, now):
-    """Hide a chat from --status until its next hook event. Returns False if the guard never saw it."""
+def set_settled(paths, sid, now, settled):
+    """Settle a chat, or show it again. Returns False if the guard never saw it."""
     with session_lock(paths, sid):
         if not os.path.exists(session_path(paths, sid)):
             return False
         st = load_session(paths, sid, now)
-        st["settled_at"] = now
+        if settled:
+            st["settled_at"] = now
+        else:
+            st.pop("settled_at", None)
+            st["kept_at"] = now  # restarts the idle clock
         save_session(paths, st)
     return True
 
 
-def settle_idle(paths, now, idle_seconds=SETTLE_IDLE_SECONDS):
-    """Settle every listed chat idle for idle_seconds that its own rules aren't stopping. Returns the count."""
-    status = evaluate(paths, now)
-    settled = 0
-    for chat in list_sessions(paths, status, now):
-        if chat["blocked"] or (chat["last_seen"] or now) > now - idle_seconds:
-            continue
-        if settle_session(paths, chat["session_id"], now):
-            settled += 1
-    return settled
-
-
 def full_status(paths, now):
     status = evaluate(paths, now)
-    status["sessions"] = list_sessions(paths, status, now)
+    status["sessions"], status["settled"] = list_sessions(paths, status, now)
     return status
 
 
-POLICY_FLAGS = ("--five-hour", "--seven-day", "--threshold", "--credits", "--strict", "--usage-api")
-POLICY_USAGE = ("usage: [--five-hour N] [--seven-day N] [--threshold N] "
-                "[--credits allow|block] [--strict on|off] [--usage-api on|off]")
+PERCENT_FLAGS = {
+    "--wrap-five-hour": ("wrap_up_five_hour",),
+    "--wrap-seven-day": ("wrap_up_seven_day",),
+    "--five-hour": ("five_hour_threshold",),
+    "--seven-day": ("seven_day_threshold",),
+    "--threshold": ("five_hour_threshold", "seven_day_threshold"),
+}
+POLICY_FLAGS = tuple(PERCENT_FLAGS) + ("--credits", "--strict", "--usage-api", "--settle-after")
+POLICY_USAGE = ("usage: [--wrap-five-hour N] [--wrap-seven-day N] [--five-hour N] [--seven-day N] [--threshold N] "
+                "[--credits allow|block] [--strict on|off] [--usage-api on|off] [--settle-after SECONDS]")
 
 
 def parse_policy_args(argv):
@@ -1432,13 +1648,11 @@ def parse_policy_args(argv):
     if len(argv) % 2:
         raise ValueError(POLICY_USAGE)
     for flag, value in zip(argv[0::2], argv[1::2]):
-        if flag in ("--five-hour", "--seven-day", "--threshold"):
+        if flag in PERCENT_FLAGS:
             if valid_percent(value) is None:
                 raise ValueError("%s needs a number between 1 and 100" % flag)
-            if flag != "--seven-day":
-                changes["five_hour"] = value
-            if flag != "--five-hour":
-                changes["seven_day"] = value
+            for key in PERCENT_FLAGS[flag]:
+                changes[key] = value
         elif flag == "--credits":
             if value not in ("allow", "block"):
                 raise ValueError("--credits needs allow or block")
@@ -1448,6 +1662,8 @@ def parse_policy_args(argv):
             if on is None:
                 raise ValueError("%s needs on or off" % flag)
             changes[flag[2:].replace("-", "_")] = on
+        elif flag == "--settle-after":
+            changes["settle_after"] = value
         else:
             raise ValueError(POLICY_USAGE)
     return changes
@@ -1458,19 +1674,10 @@ def run_cli(paths, argv, now=None):
     cmd = argv[0]
     if cmd == "--status":
         return json.dumps(full_status(paths, now))
-    if cmd == "--settle-idle":
-        try:
-            idle = float(argv[1]) if len(argv) > 1 else SETTLE_IDLE_SECONDS
-        except ValueError:
-            raise SystemExit("usage: --settle-idle [SECONDS]")
-        if not idle >= 0:
-            raise SystemExit("usage: --settle-idle [SECONDS]")
-        log(paths, "SETTLE idle>%ds: %d chat(s)" % (idle, settle_idle(paths, now, idle)))
-        return json.dumps(full_status(paths, now))
-    if cmd == "--session" and len(argv) == 3 and argv[2] == "--settle":
-        if not valid_session_id(argv[1]) or not settle_session(paths, argv[1], now):
+    if cmd == "--session" and len(argv) == 3 and argv[2] in ("--settle", "--unsettle"):
+        if not valid_session_id(argv[1]) or not set_settled(paths, argv[1], now, argv[2] == "--settle"):
             raise SystemExit("unknown chat: %s" % argv[1])
-        log(paths, "SETTLE %s" % argv[1])
+        log(paths, "%s %s" % (argv[2][2:].upper(), argv[1]))
         return json.dumps(full_status(paths, now))
     if cmd == "--session":
         if len(argv) < 3 or argv[2] != "--set" or not valid_session_id(argv[1]):
@@ -1528,12 +1735,11 @@ def run_cli(paths, argv, now=None):
 
 
 def fail_closed_output(paths, error):
-    """Hook output after an unexpected internal error. Strict unless the policy says otherwise;
-    an unreadable policy counts as strict."""
+    """Hook output after an unexpected internal error: a stop only when strict mode is on."""
     try:
         strict = load_policy(paths)["strict"]
     except Exception:
-        strict = True
+        strict = False
     if not strict:
         return ""
     return json.dumps({"continue": False, "stopReason": (
@@ -1547,8 +1753,8 @@ def main(argv):
         print(run_cli(paths, argv))
         return 0
     try:
-        out = run_hook(paths, sys.stdin.read())
-    except Exception as e:  # strict (the default) fails closed; `--strict off` fails open
+        out = run_hook(paths, sys.stdin.read(), thread=os.environ.get("T3CODE_THREAD_ID"))
+    except Exception as e:  # fails open unless strict mode is on
         log(paths, "error: %r" % (e,))
         out = fail_closed_output(paths, e)
     if out:

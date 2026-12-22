@@ -34,11 +34,11 @@ enum Integration {
             alert.runModal()
             return
         }
-        alert.messageText = remove ? "Disconnect Claude Code?" : "Protect your Claude subscription"
+        alert.messageText = remove ? "Disconnect Claude Code?" : "Connect Claude Code"
         alert.informativeText = remove
             ? "This removes Usage Guard hooks and restores your previous status line. Your local history and limits stay on this Mac."
-            : "Usage Guard reads local usage data and chat transcripts. It backs up Claude settings, adds three hooks and wraps your status line. By default, work stops at 95% of either window or when usage can’t be verified."
-        alert.addButton(withTitle: remove ? "Disconnect" : "Connect Claude Code")
+            : "Usage Guard reads local usage data and chat transcripts. It backs up Claude settings, adds four hooks and wraps your status line. Claude is asked to wrap up at 90% of the 5-hour limit or 95% of the weekly one, and stops before paid credits."
+        alert.addButton(withTitle: remove ? "Disconnect" : "Connect")
         alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         do {
@@ -46,7 +46,7 @@ enum Integration {
             if remove { try LoginItem.setEnabled(false) }
             let done = NSAlert()
             done.messageText = remove ? "Claude Code disconnected" : "Claude Code connected"
-            done.informativeText = remove ? "Restart Claude Code. You can now remove the app." : "Restart Claude Code, then open the shield in the menu bar to check your limits."
+            done.informativeText = remove ? "Restart Claude Code. You can now remove the app." : "Restart Claude Code, then open Usage Guard in the menu bar to see your limits."
             done.runModal()
             if remove { NSApp.terminate(nil) }
         } catch {

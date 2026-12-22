@@ -35,7 +35,7 @@ path, hook = sys.argv[1], sys.argv[2]
 s = json.load(open(path))
 cmd = "/usr/bin/python3 " + shlex.quote(hook)  # HOME may contain spaces
 hooks = s.setdefault("hooks", {})
-for event in ("UserPromptSubmit", "PreToolUse", "PostToolBatch"):
+for event in ("UserPromptSubmit", "PreToolUse", "PostToolBatch", "Stop"):
     # drop any older usage-guard entry, keep everything else untouched
     kept = [e for e in hooks.get(event, []) if "usage-guard.py" not in json.dumps(e)]
     entry = {"hooks": [{"type": "command", "command": cmd, "timeout": 10}]}

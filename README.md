@@ -1,6 +1,6 @@
 # Usage Guard
 
-A local macOS menu bar app for Claude Code subscription users. Choose when to stop work in the shared five-hour and weekly windows, and decide separately whether to allow paid credits. The hook checks before prompts, before tools and after tool batches.
+Run Claude Code hard on your subscription without work dying halfway or surprise charges. This macOS menu bar app watches the five-hour and weekly limits, asks Claude to finish cleanly when one is close, and stops it before paid credits. You choose per chat what happens.
 
 **Pre-release.** One Claude subscription per macOS user is supported. The default profile is a local label. It does not authenticate or distinguish subscriptions. Use the same account in T3 Code and the terminal. Account switching, ChatGPT and credits-only accounts are outside this release.
 
@@ -16,7 +16,7 @@ This alpha is ad-hoc signed. Apple has not notarized it, so macOS may block the 
 
 **Upgrading** — quit Usage Guard and replace the app in the same location. Reopen it. The hooks run from the app bundle and update along with it. When migrating from the script installer, use Connect Claude Code to replace existing registrations. If you have a second copy, remove its login item and quit it before launching the new one.
 
-**Removing** — choose the gear menu → Disconnect Claude Code before deleting the app. This restores the previous status line and removes the three hooks. Restart Claude Code. Local history and settings backups remain on disk.
+**Removing** — choose the gear, then Disconnect, before deleting the app. This restores the previous status line and removes the four hooks. Restart Claude Code. Local history and settings backups remain on disk.
 
 ## Homebrew
 
@@ -28,7 +28,7 @@ brew trust --cask sidkhuntia/usage-guard/usage-guard
 cask=sidkhuntia/usage-guard/usage-guard
 archive="$(brew --cache --cask "$cask")"
 mkdir -p "$(dirname "$archive")"
-gh release download v0.3.0-alpha.1 -R sidkhuntia/usage-guard -p Usage-Guard-macOS.zip -O "$archive"
+gh release download v0.4.0-alpha.1 -R sidkhuntia/usage-guard -p Usage-Guard-macOS.zip -O "$archive"
 brew install --cask "$cask"
 ```
 
@@ -38,42 +38,34 @@ Open Usage Guard to connect Claude Code. Use `brew uninstall --cask sidkhuntia/u
 
 With Xcode and the macOS command line tools installed, run `scripts/package.sh`. This downloads checksum-pinned standalone Python archives and Sparkle, then produces `build/Usage-Guard-macOS.zip`. Extract and install as above. The older `scripts/install.sh` and `scripts/uninstall.sh` pair is for development with Apple Python and a local Swift build. Avoid mixing installation methods.
 
-## Verify protection
+## How it works
 
-1. Open the shield in the menu bar. Confirm that the installed hooks are detected.
-2. Check both percentages, their reset times and the age of the latest reading. The guard uses Claude Code status line snapshots and T3 provider events.
-3. Set an early stop for each window. The default is 95% for both. Whichever limit is reached first stops new work at the next hook. Each window resets independently.
-4. Leave paid credits blocked unless you explicitly want to permit overage. Use `!guard` in a chat to inspect its rules.
+1. **Below the wrap-up level** (90% of the five-hour limit, 95% of the weekly one) nothing happens.
+2. **From that level** Claude is asked to finish the current step, save its work and leave a note of what remains. Every new message repeats it; a running task hears it once per window. You get one notification.
+3. **At 100%** Claude is stopped before it uses paid credits, unless you allow them. The menu bar shows when it can continue, and you are notified when the limit resets.
 
-### Waiting for usage data
+### The panel
 
-Strict protection defaults to on. A first launch, an idle session or a reset can leave the guard waiting for fresh data. Claude Code may supply usage fields only after an API response.
+- **Chats** lists only what is still in play. Click the circle to settle a finished chat. It comes back when you send it a message, and limits still apply to it meanwhile.
+- **Idle chats settle themselves** after an hour. Change that in Settings. A chat that was cut short by a limit waits until an hour after the reset (five hours at most), and one stopped by its own budget waits for you.
+- **Helper chats** started by another T3 Code thread, or by running `claude` inside a working chat, are folded into the chat that started them.
+- **Click a chat's name** for its options: *Wrap up* (default), *Keep going* to 100%, or *No credits* once paid credits are allowed. *Keep going* also takes back a request Claude has already received. Helpers follow this choice.
+- **Budget** stops one chat at an estimated API-price cost. A chat that reaches it offers to raise it. Helpers are not counted.
+- **Pause** skips wrap-up requests for an hour or until the reset. Claude still stops at 100%.
 
-**Check usage with Anthropic** (on by default) fills that gap. When local readings are missing, stale or more than five minutes old, the guard asks Anthropic's usage endpoint for the current five-hour and weekly percentages. It uses the sign-in Claude Code already keeps in the Keychain. The check is metadata only and spends no allowance. It never refreshes or stores the token, runs at most once a minute and backs off after failures. The endpoint is undocumented and may change, so the guard treats it as one more source; the panel shows the last error. Turn it off in Protection or with `--usage-api off`.
+### When usage can't be read
 
-If no source has data, check the account and remaining allowance in Claude. Restart the client and check the status line. Readings older than 15 minutes are stale. For missing, stale or reset data, use `!guard refresh` in the affected chat to review the risk. If you accept possible charges, enter `!guard refresh confirm`, then send exactly `Reply OK` within 60 seconds. Only this one prompt can pass the data check. Tool calls and other chats stay protected. A different prompt cancels the permission. The guard refuses this exception for known stops, reader errors and chats with No credits enabled.
+Claude keeps working and the panel says so, because stopping on missing data stopped people who were nowhere near a limit. A charge could slip through while the data is missing. A limit that was last seen used up still stops Claude until its reset. To stop on missing data instead, turn on strict mode with `--strict on`.
 
-Check both readings before starting an unattended task. The refresh can consume allowance or credits and cannot guarantee a new reading. Turning off Strict mode relaxes the data check across all chats until you turn it back on.
+**Check usage with Anthropic** (on by default) fills gaps. When local readings are missing, stale or more than five minutes old, the guard asks Anthropic's usage endpoint for the current percentages with the sign-in Claude Code already keeps in the Keychain. It spends no allowance, never refreshes or stores the token, runs at most once a minute and backs off after failures. The endpoint is undocumented and may change. Turn it off in Settings.
 
-### Controls and precedence
+In strict mode, `!guard refresh` in a stopped chat explains how to let a single `Reply OK` prompt through to get a new reading. That prompt can consume allowance or credits.
 
-| Control | Effect |
-|---|---|
-| Strict protection | Stops work when required usage data is unavailable or unreliable. |
-| Paid credits blocked | Stops at an exhausted active window or when the provider reports overage. Reaching 100% alone does not prove a charge. |
-| Paid credits allowed | Permits overage subject to the other rules. This can incur charges without a dollar ceiling. |
-| Five-hour and weekly stops | Independently stop at or above each selected percentage. |
-| Pause or chat exemption | Skips the early percentage stops. Strict protection, credit blocking and chat-specific restrictions still apply. |
-| No credits for a chat | Adds a 98% stop for either window and blocks reported overage, even if paid credits are allowed globally. |
-| Estimated chat budget | Optionally stops at a token-based API price estimate, including subscription work and subagents. |
-| Wind-down notice | Within 10 points of a chat's five-hour stop, or 5 points of its weekly stop, Claude is asked to finish the current step, save its work and leave a note. Every prompt repeats it; tool runs hear it once per window. |
-| Settle | Hides a finished chat from the panel until it gets a new message. Its rules and estimated cost are kept. **Settle idle** hides every chat idle for over an hour that its own rules aren't stopping. |
-
-**Upgrading from an earlier build** — a legacy shared percentage supplies the initial thresholds. An indefinite pause or an exempt chat no longer grants permission to use paid credits. Review your choices after installation.
+**Upgrading from 0.3 or earlier** — percentages you chose become wrap-up levels instead of hard stops. Strict mode returns to its new default, off. Paid credits keep their setting. Claude Code needs one more hook, so choose Connect when the app asks, then restart Claude Code.
 
 ### Understanding costs
 
-A chat with $30 of estimated API usage can consume $0 of paid credits if the subscription covers it. The estimate is useful for limiting work. It cannot establish a charge. The guard reports the billed amount as unknown. Neither reaching a threshold nor observing an overage flag establishes how many dollars a chat spent. No paid-dollar budget is offered.
+A chat with $30 of estimated API usage can consume $0 of paid credits if the subscription covers it. The estimate is useful for limiting work. It cannot establish a charge. Seeing an overage flag does not establish how many dollars a chat spent. No paid-dollar budget is offered.
 
 ## Commands
 
@@ -94,14 +86,15 @@ The installed CLI also works without the menu bar app.
     resources="/Applications/Usage Guard.app/Contents/Resources"
     guard="$resources/usage-guard.py"
     "$resources/run-python" "$guard" --status
-    "$resources/run-python" "$guard" --five-hour 85
-    "$resources/run-python" "$guard" --seven-day 95
-    "$resources/run-python" "$guard" --threshold 90   # set both together
+    "$resources/run-python" "$guard" --wrap-five-hour 85
+    "$resources/run-python" "$guard" --wrap-seven-day 95
+    "$resources/run-python" "$guard" --five-hour 95      # optional hard stop before 100%
     "$resources/run-python" "$guard" --credits block
     "$resources/run-python" "$guard" --strict on
     "$resources/run-python" "$guard" --usage-api off
     "$resources/run-python" "$guard" --session SESSION_ID --settle
-    "$resources/run-python" "$guard" --settle-idle 3600
+    "$resources/run-python" "$guard" --session SESSION_ID --unsettle
+    "$resources/run-python" "$guard" --settle-after 43200   # 0 = never
     "$resources/run-python" "$guard" --pause 1800
     "$resources/run-python" "$guard" --pause reset
     "$resources/run-python" "$guard" --resume
@@ -115,7 +108,7 @@ The guard reads local provider logs and chat transcripts. Its state in `~/.claud
 
 ## Development
 
-- `scripts/test.sh` runs offline Python tests, an isolated installed workflow, Swift model tests, a build and fixture renders.
+- `scripts/test.sh` runs offline Python tests, an isolated installed workflow, Swift model tests, a build and fixture renders side by side. `tests/make_fixtures.py` regenerates the fixtures from the real guard.
 - `python3 tests/mutation_test.py` deliberately changes guard logic in temporary copies to check test coverage.
 - `tests/e2e_claude.sh` makes real Claude requests and can consume allowance or credits. Its simulated readings do not measure actual billing.
 
@@ -124,7 +117,7 @@ See the [release plan](RELEASE.md) for validation gates and future integrations.
 
 ## Releases and updates
 
-The gear menu opens [Releases](https://github.com/sidkhuntia/usage-guard/releases) for private alpha builds. Automatic updates require a signed Sparkle feed. See [Distribution](DISTRIBUTION.md) for packaging, Homebrew, testing and signing.
+**Check for updates** in Settings opens [Releases](https://github.com/sidkhuntia/usage-guard/releases) for private alpha builds. Automatic updates require a signed Sparkle feed. See [Distribution](DISTRIBUTION.md) for packaging, Homebrew, testing and signing.
 
 ## License
 

@@ -37,22 +37,15 @@ struct GuardClient: Sendable {
         return try GuardStatus.decode(data)
     }
 
-    func status() throws -> GuardStatus { try run(["--status"]) }
-    func pause(seconds: Int) throws -> GuardStatus { try run(["--pause", String(seconds)]) }
-    func pauseUntilReset() throws -> GuardStatus { try run(["--pause", "reset"]) }
-    func resume() throws -> GuardStatus { try run(["--resume"]) }
+    static let protectingHooks = ["UserPromptSubmit", "PreToolUse", "PostToolBatch"]
+    static let allHooks = protectingHooks + ["Stop"]  // Stop only reports that a turn ended
 
-    /// rule: "no-credits" | "exempt" with value "on"/"off", or "budget" with a dollar amount / "off".
-    func setChatRule(_ sessionId: String, _ rule: String, _ value: String) throws -> GuardStatus {
-        try run(["--session", sessionId, "--set", rule, value])
-    }
-
-    /// Which of the three guard hooks are registered in ~/.claude/settings.json.
+    /// Which guard hooks are registered in ~/.claude/settings.json.
     func installedHookEvents() -> [String] {
         guard let data = FileManager.default.contents(atPath: settingsPath),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let hooks = json["hooks"] as? [String: Any] else { return [] }
-        return ["UserPromptSubmit", "PreToolUse", "PostToolBatch"].filter { event in
+        return Self.allHooks.filter { event in
             guard let entries = hooks[event],
                   let blob = try? JSONSerialization.data(withJSONObject: entries) else { return false }
             return String(decoding: blob, as: UTF8.self).contains("usage-guard.py")

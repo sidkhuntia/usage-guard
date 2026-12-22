@@ -1,391 +1,360 @@
 import Foundation
 
-/// The two plan windows the guard watches. Each has its own stop level.
+/// The two plan windows the guard watches.
 enum LimitWindow: String, CaseIterable, Identifiable {
     case fiveHour = "five_hour", sevenDay = "seven_day"
     var id: String { rawValue }
-    var title: String { self == .fiveHour ? "5-hour window" : "7-day window" }
-    var shortTitle: String { self == .fiveHour ? "5-hour" : "7-day" }
+    var title: String { self == .fiveHour ? "5-hour" : "Weekly" }
+    var inSentence: String { self == .fiveHour ? "5-hour" : "weekly" }
+}
+
+/// What a chat does when a limit is close. One choice in the app; two rules in the guard.
+enum ChatChoice: String, CaseIterable, Identifiable {
+    case wrapUp, keepGoing, noCredits
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .wrapUp: return "Wrap up"
+        case .keepGoing: return "Keep going"
+        case .noCredits: return "No credits"
+        }
+    }
 }
 
 /// CLI argument lists for the guard script, kept pure so tests can check them.
 enum GuardCommand {
-    /// `legacy` guards only know one shared `--threshold`.
-    static func threshold(_ window: LimitWindow, _ value: Int, legacy: Bool) -> [String] {
-        if legacy { return ["--threshold", String(value)] }
-        return [window == .fiveHour ? "--five-hour" : "--seven-day", String(value)]
+    static func wrapUp(_ window: LimitWindow, _ percent: Int) -> [String] {
+        [window == .fiveHour ? "--wrap-five-hour" : "--wrap-seven-day", String(percent)]
     }
     static func credits(allowed: Bool) -> [String] { ["--credits", allowed ? "allow" : "block"] }
     static func strict(_ on: Bool) -> [String] { ["--strict", on ? "on" : "off"] }
     static func usageApi(_ on: Bool) -> [String] { ["--usage-api", on ? "on" : "off"] }
+    static func settleAfter(_ seconds: Int) -> [String] { ["--settle-after", String(seconds)] }
     static func settle(_ sessionId: String) -> [String] { ["--session", sessionId, "--settle"] }
-    static func settleIdle(seconds: Int = GuardStatus.settleIdleSeconds) -> [String] { ["--settle-idle", String(seconds)] }
+    static func unsettle(_ sessionId: String) -> [String] { ["--session", sessionId, "--unsettle"] }
+    static func budget(_ sessionId: String, _ usd: Double?) -> [String] {
+        ["--session", sessionId, "--set", "budget", usd.map { String(format: "%g", $0) } ?? "off"]
+    }
+    /// Two calls: the guard keeps the choices as separate rules.
+    static func choice(_ sessionId: String, _ choice: ChatChoice) -> [[String]] {
+        [["--session", sessionId, "--set", "exempt", choice == .keepGoing ? "on" : "off"],
+         ["--session", sessionId, "--set", "no_credits", choice == .noCredits ? "on" : "off"]]
+    }
 }
 
 /// Mirrors `usage_guard.py --status`. Pure data + formatting, no UI.
-/// Older guards omit the protection fields; `legacyContract` marks those payloads.
-/// (Re-encoding a legacy status writes the defaults, so it then reads as a current one.)
 struct GuardStatus: Codable, Equatable {
-    struct Window: Codable, Equatable, Identifiable {
+    struct Window: Codable, Equatable {
         let name: String
-        let label: String
         let usedPct: Double
+        let threshold: Double   // early hard stop; 100 means none
         let resetsAt: Double?
         let expired: Bool
-        var id: String { name }
-
-        enum CodingKeys: String, CodingKey {
-            case name, label, expired
-            case usedPct = "used_pct"
-            case resetsAt = "resets_at"
-        }
     }
 
-    struct Heartbeat: Codable, Equatable {
-        let ts: Double
-        let event: String?
-        let decision: String?
-        let sessionId: String?
-        let scope: String?   // "chat" or "global" for a block
-        let title: String?   // chat title for a chat block
-
-        enum CodingKeys: String, CodingKey {
-            case ts, event, decision, scope, title
-            case sessionId = "session_id"
-        }
-    }
-
-    /// One chat (Claude Code session) the guard has seen, with its own rules.
+    /// One chat the guard has seen, with its own rules. T3 helper chats are folded into it.
     struct Chat: Codable, Equatable, Identifiable {
         struct Rules: Codable, Equatable {
             var noCredits: Bool
             var budgetUsd: Double?
             var exempt: Bool
-
-            enum CodingKeys: String, CodingKey {
-                case exempt
-                case noCredits = "no_credits"
-                case budgetUsd = "budget_usd"
-            }
         }
+        enum Phase: String, Codable { case working, wrapping, wrapped, stopped, idle }
 
         let sessionId: String
         let title: String?
         let firstPrompt: String?
         let cwd: String?
         let costUsd: Double
+        let helpersCostUsd: Double
+        let helpersWorking: Int
         let rules: Rules
-        let lastSeen: Double?
+        let phase: Phase
+        let lastSeen: Double
+        let lastPrompt: Double?
         let blocked: Bool
-        let blockReason: String?
         var id: String { sessionId }
-
-        enum CodingKeys: String, CodingKey {
-            case title, cwd, rules, blocked
-            case sessionId = "session_id"
-            case firstPrompt = "first_prompt"
-            case costUsd = "cost_usd"
-            case lastSeen = "last_seen"
-            case blockReason = "block_reason"
-        }
 
         /// Title, else the first prompt, else the project folder, else a short id.
         var displayName: String {
             if let t = title, !t.isEmpty { return t }
             if let p = firstPrompt, !p.isEmpty { return p }
-            if let c = cwd, !c.isEmpty { return (c as NSString).lastPathComponent }
-            return String(sessionId.prefix(8))
+            return folder ?? String(sessionId.prefix(8))
         }
 
-        var hasRules: Bool { rules.noCredits || rules.exempt || rules.budgetUsd != nil }
-    }
+        var folder: String? {
+            guard let c = cwd, !c.isEmpty else { return nil }
+            return c == NSHomeDirectory() ? "home folder" : (c as NSString).lastPathComponent
+        }
 
-    struct DataGuidance: Equatable {
-        let headline: String
-        let steps: [String]
+        var choice: ChatChoice { rules.noCredits ? .noCredits : rules.exempt ? .keepGoing : .wrapUp }
+        var isBusy: Bool { phase == .working || phase == .wrapping }
+        var budgetReached: Bool { rules.budgetUsd.map { costUsd >= $0 } ?? false }
     }
 
     let version: Int
     let now: Double
-    let threshold: Double          // legacy single stop level
-    let fiveHourThreshold: Double
-    let sevenDayThreshold: Double
-    let creditsAllowed: Bool       // false = paid credits blocked (default)
-    let strict: Bool               // true = stop when usage can't be verified (default)
-    let usageApi: Bool?            // nil = older guard without the Anthropic usage check
-    let usageApiError: String?     // why the last usage check failed, else nil
-    let dataIssue: String?         // human text when usage can't be read, else nil
-    let protectionBlocking: Bool   // the current stop comes from strict or credit protection
-    let paidUsd: Double?           // null = the amount actually charged is unknown
-    let provider: String
-    let accountId: String
-    let legacyContract: Bool
+    let wrapUpFiveHour: Double
+    let wrapUpSevenDay: Double
+    let settleAfter: Double        // seconds idle before a chat settles itself; 0 = never
+    let creditsAllowed: Bool
+    let strict: Bool               // CLI-only: stop when usage can't be read
+    let usageApi: Bool
+    let usageApiError: String?
+    let dataIssue: String?         // why usage can't be read, else nil
+    let protectionBlocking: Bool   // the stop is about credits (or strict), so a pause won't lift it
     let paused: Bool
     let pausedUntil: Double?
-    let source: String?
     let dataTs: Double?
     let windows: [Window]
     let usingOverage: Bool
-    let wouldBlock: Bool
     let blocking: Bool
-    let reasons: [String]
     let resumeAt: Double?
-    let heartbeat: Heartbeat?
-    let lastBlock: Heartbeat?
     let sessions: [Chat]
+    let settled: [Chat]
 
-    enum CodingKeys: String, CodingKey {
-        case version, now, threshold, paused, source, windows, blocking, reasons, heartbeat, sessions
-        case strict, provider
-        case usageApi = "usage_api"
-        case usageApiError = "usage_api_error"
-        case fiveHourThreshold = "five_hour_threshold"
-        case sevenDayThreshold = "seven_day_threshold"
-        case creditsAllowed = "credits_allowed"
-        case dataIssue = "data_issue"
-        case protectionBlocking = "protection_blocking"
-        case paidUsd = "paid_usd"
-        case accountId = "account_id"
-        case pausedUntil = "paused_until"
-        case dataTs = "data_ts"
-        case usingOverage = "using_overage"
-        case wouldBlock = "would_block"
-        case resumeAt = "resume_at"
-        case lastBlock = "last_block"
-    }
+    static let minimumVersion = 5
 
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        version = try c.decode(Int.self, forKey: .version)
-        now = try c.decode(Double.self, forKey: .now)
-        let legacyThreshold = try c.decodeIfPresent(Double.self, forKey: .threshold)
-        let five = try c.decodeIfPresent(Double.self, forKey: .fiveHourThreshold)
-        let seven = try c.decodeIfPresent(Double.self, forKey: .sevenDayThreshold)
-        fiveHourThreshold = five ?? legacyThreshold ?? seven ?? 95
-        sevenDayThreshold = seven ?? legacyThreshold ?? five ?? 95
-        threshold = legacyThreshold ?? min(fiveHourThreshold, sevenDayThreshold)
-        let credits = try c.decodeIfPresent(Bool.self, forKey: .creditsAllowed)
-        let strictField = try c.decodeIfPresent(Bool.self, forKey: .strict)
-        creditsAllowed = credits ?? false
-        strict = strictField ?? true
-        usageApi = try c.decodeIfPresent(Bool.self, forKey: .usageApi)
-        usageApiError = try c.decodeIfPresent(String.self, forKey: .usageApiError)
-        legacyContract = five == nil || seven == nil || credits == nil || strictField == nil
-        dataIssue = try c.decodeIfPresent(String.self, forKey: .dataIssue)
-        paidUsd = try c.decodeIfPresent(Double.self, forKey: .paidUsd)
-        provider = try c.decodeIfPresent(String.self, forKey: .provider) ?? "claude"
-        accountId = try c.decodeIfPresent(String.self, forKey: .accountId) ?? "default"
-        paused = try c.decode(Bool.self, forKey: .paused)
-        pausedUntil = try c.decodeIfPresent(Double.self, forKey: .pausedUntil)
-        source = try c.decodeIfPresent(String.self, forKey: .source)
-        dataTs = try c.decodeIfPresent(Double.self, forKey: .dataTs)
-        windows = try c.decode([Window].self, forKey: .windows)
-        usingOverage = try c.decode(Bool.self, forKey: .usingOverage)
-        wouldBlock = try c.decode(Bool.self, forKey: .wouldBlock)
-        blocking = try c.decode(Bool.self, forKey: .blocking)
-        let pausedUntilValue = try c.decodeIfPresent(Double.self, forKey: .pausedUntil)
-        // Legacy guards only stopped a timed pause for credits, so that is the protection stop.
-        protectionBlocking = try c.decodeIfPresent(Bool.self, forKey: .protectionBlocking)
-            ?? (blocking && paused && pausedUntilValue != nil)
-        reasons = try c.decode([String].self, forKey: .reasons)
-        resumeAt = try c.decodeIfPresent(Double.self, forKey: .resumeAt)
-        heartbeat = try c.decodeIfPresent(Heartbeat.self, forKey: .heartbeat)
-        lastBlock = try c.decodeIfPresent(Heartbeat.self, forKey: .lastBlock)
-        sessions = try c.decodeIfPresent([Chat].self, forKey: .sessions) ?? []  // older guard: no chats
+    enum DecodeError: LocalizedError {
+        case oldGuard
+        var errorDescription: String? {
+            "The installed guard is older than this app. Reinstall Usage Guard, or run scripts/install.sh."
+        }
     }
 
     static func decode(_ data: Data) throws -> GuardStatus {
-        try JSONDecoder().decode(GuardStatus.self, from: data)
+        struct Version: Decodable { let version: Int }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        guard try decoder.decode(Version.self, from: data).version >= minimumVersion else { throw DecodeError.oldGuard }
+        return try decoder.decode(GuardStatus.self, from: data)
     }
 }
 
-enum GuardState: Equatable {
-    case noData, ok, warning, blocking, paused, pausedIndefinitely
+/// The one thing the panel has to say right now.
+enum Situation: Equatable {
+    case disconnected   // hooks missing: nothing is being watched
+    case strictStop     // strict mode is on and usage can't be read
+    case stopped        // a limit is used up (or an early stop was reached)
+    case onCredits      // past a limit with paid credits allowed
+    case unreadable
+    case paused
+    case nearLimit
+    case room
 }
+
+struct Headline: Equatable { let title: String; let detail: String }
+
+struct RowStatus: Equatable {
+    enum Tone { case normal, warning, critical }
+    let text: String
+    var tone: Tone = .normal
+}
+
+/// The single extra button a chat row may show, only while it is useful.
+enum RowAction: Equatable { case keepGoing, raiseBudget(Double) }
+
+struct Note: Equatable { let id: String; let title: String; let body: String }
 
 extension GuardStatus {
-    /// Highest live (non-expired) window usage, 0–100.
-    var peakPct: Double? {
-        windows.filter { !$0.expired }.map(\.usedPct).max()
+    func reading(for window: LimitWindow) -> Window? {
+        windows.first { $0.name == window.rawValue && !$0.expired }
     }
 
-    /// Below this many points under a stop level the UI turns amber.
-    static let warningMargin = 15.0
+    func wrapUpLevel(for window: LimitWindow) -> Double { window == .fiveHour ? wrapUpFiveHour : wrapUpSevenDay }
 
-    /// Stop level for a window by its guard name. Unknown windows use the legacy level.
-    func threshold(forName name: String) -> Double {
-        switch name {
-        case LimitWindow.fiveHour.rawValue: return fiveHourThreshold
-        case LimitWindow.sevenDay.rawValue: return sevenDayThreshold
-        default: return threshold
+    private func windows(where test: (Window) -> Bool) -> [LimitWindow] {
+        LimitWindow.allCases.filter { reading(for: $0).map(test) ?? false }
+    }
+
+    var usedUp: [LimitWindow] { windows { $0.usedPct >= 100 } }
+    private var pastEarlyStop: [LimitWindow] { windows { $0.threshold < 100 && $0.usedPct >= $0.threshold } }
+    var nearLimit: [LimitWindow] {
+        LimitWindow.allCases.filter { w in reading(for: w).map { $0.usedPct >= wrapUpLevel(for: w) } ?? false }
+    }
+    var wrappingChats: [Chat] { sessions.filter { $0.phase == .wrapping } }
+
+    /// Newest message first. Tool activity doesn't reorder rows, so they stay put under the pointer.
+    var orderedChats: [Chat] { sessions.sorted { ($0.lastPrompt ?? 0, $0.id) > ($1.lastPrompt ?? 0, $1.id) } }
+
+    func situation(connected: Bool) -> Situation {
+        if !connected { return .disconnected }
+        if blocking { return usedUp.isEmpty && !usingOverage && pastEarlyStop.isEmpty ? .strictStop : .stopped }
+        if creditsAllowed && (usingOverage || !usedUp.isEmpty) { return .onCredits }
+        if dataIssue != nil { return .unreadable }
+        if paused { return .paused }
+        return nearLimit.isEmpty ? .room : .nearLimit
+    }
+
+    private func names(_ ws: [LimitWindow]) -> String {
+        ws.map(\.inSentence).joined(separator: " and ") + (ws.count > 1 ? " limits are" : " limit is")
+    }
+
+    func headline(connected: Bool, notifies: Bool) -> Headline {
+        switch situation(connected: connected) {
+        case .disconnected:
+            return Headline(title: "Not connected to Claude Code",
+                            detail: "Your limits aren’t being watched. Connect, then restart Claude Code.")
+        case .strictStop:
+            return Headline(title: "Stopped until usage can be read",
+                            detail: "Strict mode is on, so Claude waits for a reading.")
+        case .stopped:
+            let title = resumeAt.map { "Stopped until \(Fmt.clock($0, now: now))" } ?? "Stopped before paid credits"
+            let why: String
+            if !usedUp.isEmpty { why = "The \(names(usedUp)) used up." }
+            else if usingOverage { why = "Claude reported paid usage, and paid credits are off." }
+            else { why = "The \(names(pastEarlyStop)) past your early stop." }
+            return Headline(title: title, detail: notifies && resumeAt != nil
+                            ? why + " You’ll get a notification when Claude can continue." : why)
+        case .onCredits:
+            let until = usedUp.compactMap { reading(for: $0)?.resetsAt }.max()
+            return Headline(title: "Using paid credits",
+                            detail: "New work can be charged" + (until.map { " until \(Fmt.clock($0, now: now))." } ?? "."))
+        case .unreadable:
+            guard let ts = dataTs, ts > 0 else {
+                return Headline(title: "No usage reading yet",
+                                detail: "Send Claude a message and your limits will show here.")
+            }
+            return Headline(title: "Can’t read your usage",
+                            detail: "Claude keeps working, but may not stop at the limit. Last reading was at \(Fmt.clock(ts, now: now)).")
+        case .paused:
+            return Headline(title: pausedUntil.map { "Wrap-up paused until \(Fmt.clock($0, now: now))" } ?? "Wrap-up paused",
+                            detail: creditsAllowed ? "Claude can continue into paid credits."
+                                : "Claude still stops at 100%, before paid credits.")
+        case .nearLimit:
+            let n = wrappingChats.count
+            if n > 0 {
+                return Headline(title: "Wrapping up \(n) chat\(n == 1 ? "" : "s")",
+                                detail: "Claude was asked to finish the current step and save its work.")
+            }
+            return Headline(title: "Close to the \(nearLimit.map(\.inSentence).joined(separator: " and ")) limit",
+                            detail: "Claude is asked to wrap up at its next step.")
+        case .room:
+            // The weekly limit moves slowly, so it is only news when it is nearly there.
+            let next: LimitWindow = headroom(.sevenDay) < min(10, headroom(.fiveHour)) ? .sevenDay : .fiveHour
+            return Headline(title: "Plenty of room",
+                            detail: "Claude starts wrapping up at \(Fmt.percent(wrapUpLevel(for: next)))"
+                                + (next == .sevenDay ? " of the weekly limit." : "."))
         }
     }
 
-    func threshold(for window: LimitWindow) -> Double { threshold(forName: window.rawValue) }
+    private func headroom(_ w: LimitWindow) -> Double { wrapUpLevel(for: w) - (reading(for: w)?.usedPct ?? 0) }
 
-    /// The reading for a window, if the guard has one (it may be expired).
-    func reading(for window: LimitWindow) -> Window? { windows.first { $0.name == window.rawValue } }
+    // MARK: chat rows
 
-    var hasLiveReading: Bool { windows.contains { !$0.expired } }
+    private var limitIsClose: Bool { !nearLimit.isEmpty }
 
-    var state: GuardState {
-        if blocking { return .blocking }
-        if paused { return pausedUntil == nil ? .pausedIndefinitely : .paused }
-        guard hasLiveReading else { return .noData }
-        let near = windows.contains { !$0.expired && $0.usedPct >= threshold(forName: $0.name) - Self.warningMargin }
-        return near ? .warning : .ok
-    }
-
-    /// Early stops are the per-window stop levels. Pause, Off and Exempt lift only these.
-    /// A stop with `protectionBlocking` comes from credit or strict protection and ignores them.
-    var isProtectionStop: Bool { blocking && protectionBlocking }
-
-    var stateTitle: String {
-        switch state {
-        case .ok: return "Armed"
-        case .warning: return "Near limit"
-        case .blocking: return protectionBlocking ? "Protection stop" : "Stopping Claude"
-        case .paused: return "Early stops paused"
-        case .pausedIndefinitely: return "Early stops off"
-        case .noData: return "No data"
+    func rowStatus(_ chat: Chat) -> RowStatus {
+        if chat.budgetReached, let b = chat.rules.budgetUsd {
+            return RowStatus(text: "Stopped at its \(Fmt.budget(b)) budget", tone: .critical)
+        }
+        if chat.blocked { return RowStatus(text: "Stopped before paid credits", tone: .critical) }
+        switch chat.phase {
+        case .stopped:
+            return blocking ? RowStatus(text: "Stopped mid-task", tone: .critical)
+                : RowStatus(text: "Stopped mid-task, ready to continue")
+        case .wrapped:
+            return RowStatus(text: limitIsClose ? "Wrapped up before the limit" : "Wrapped up, ready to continue")
+        case .wrapping:
+            return RowStatus(text: "Wrapping up", tone: .warning)
+        case .working where limitIsClose && chat.choice == .keepGoing:
+            return RowStatus(text: creditsAllowed ? "Working past the limit" : "Working until 100%")
+        case .working, .idle:
+            var parts = [chat.folder, chat.isBusy ? "working" : Fmt.idle(now - chat.lastSeen)].compactMap { $0 }
+            if chat.helpersWorking > 0 { parts.append("\(chat.helpersWorking) helper\(chat.helpersWorking == 1 ? "" : "s")") }
+            if let b = chat.rules.budgetUsd { parts.append("\(Fmt.money(chat.costUsd)) of \(Fmt.budget(b))") }
+            return RowStatus(text: parts.joined(separator: ", "))
         }
     }
 
-    var sourceLabel: String {
-        switch source {
-        case "t3": return "T3 Code"
-        case "statusline": return "Claude Code terminal"
-        case "usage_api": return "Anthropic usage check"
-        default: return "no data yet"
+    func rowAction(_ chat: Chat) -> RowAction? {
+        if chat.budgetReached, let b = chat.rules.budgetUsd {
+            var next = b * 2
+            while next <= chat.costUsd { next *= 2 }  // one press must be enough to continue
+            return .raiseBudget(next)
+        }
+        return chat.phase == .wrapping && chat.choice != .noCredits ? .keepGoing : nil
+    }
+
+    /// "No credits" only means something once credits are allowed (or when the chat already has it).
+    func choices(for chat: Chat) -> [ChatChoice] {
+        creditsAllowed || chat.choice == .noCredits ? ChatChoice.allCases : [.wrapUp, .keepGoing]
+    }
+
+    func explain(_ choice: ChatChoice) -> String {
+        switch choice {
+        case .wrapUp:
+            return "Finishes the current step and saves its work at \(Fmt.percent(wrapUpFiveHour)) of the 5-hour limit"
+                + " or \(Fmt.percent(wrapUpSevenDay)) of the weekly one."
+        case .keepGoing:
+            return creditsAllowed ? "Skips the wrap-up. Can continue into paid credits."
+                : "Skips the wrap-up and works until 100%. It may stop mid-task."
+        case .noCredits:
+            return "Wraps up, then stops at 98%, even when paid credits are on."
         }
     }
 
-    var providerLabel: String { provider.lowercased() == "claude" ? "Claude" : provider.capitalized }
-    var accountLabel: String { accountId == "default" ? "Default account" : accountId }
-    /// "Claude · Default account"
-    var contextLabel: String { providerLabel + " · " + accountLabel }
+    func costNote(_ chat: Chat) -> String {
+        "About \(Fmt.money(chat.costUsd)) so far at API prices"
+            + (chat.helpersCostUsd >= 0.01 ? ", plus \(Fmt.money(chat.helpersCostUsd)) in helpers the budget doesn’t count" : "")
+            + ". This isn’t your bill."
+    }
 
-    /// Text shown next to the menu bar icon.
-    var menuBarTitle: String {
-        switch state {
-        case .paused, .pausedIndefinitely: return "Paused"
-        case .noData: return "–"
-        default: return peakPct.map { "\(Int($0.rounded()))%" } ?? "–"
+    // MARK: menu bar
+
+    func menuBar(connected: Bool) -> (symbol: String, title: String) {
+        let peak = LimitWindow.allCases.compactMap { reading(for: $0)?.usedPct }.max().map(Fmt.percent) ?? ""
+        switch situation(connected: connected) {
+        case .disconnected: return ("exclamationmark.triangle", "Off")
+        case .strictStop: return ("hand.raised.fill", "")
+        case .stopped: return ("hand.raised.fill", resumeAt.map { Fmt.clock($0, now: now) } ?? "")
+        case .onCredits: return ("creditcard", "Credits")
+        case .unreadable: return ("exclamationmark.triangle", "")
+        case .paused: return ("pause.circle", peak)
+        case .nearLimit: return ("gauge.with.dots.needle.67percent", peak)
+        case .room: return ("gauge.with.dots.needle.33percent", peak)
         }
     }
 
-    /// Spoken summary for the menu bar item.
-    var accessibilitySummary: String {
-        let usage = LimitWindow.allCases.compactMap { w -> String? in
-            guard let r = reading(for: w), !r.expired else { return nil }
-            return "\(w.shortTitle) \(Int(r.usedPct.rounded())) percent"
+    // MARK: notifications
+
+    /// What changed between two polls that is worth interrupting for. Ids let the caller send each once.
+    static func notes(from old: GuardStatus, to new: GuardStatus) -> [Note] {
+        var notes: [Note] = []
+        func count(_ n: Int, _ one: String, _ many: String) -> String { n == 1 ? "1 chat \(one)" : "\(n) chats \(many)" }
+        // Sources disagree on reset times by seconds, so ids use the nearest ten minutes.
+        func stamp(_ t: Double?) -> Int { Int(((t ?? 0) / 600).rounded()) }
+
+        let was = old.situation(connected: true), now = new.situation(connected: true)
+        if now == .stopped && was != .stopped {
+            let wrapped = new.sessions.filter { $0.phase == .wrapped }.count
+            let cut = new.sessions.filter { $0.phase == .stopped }.count
+            let body = [new.headline(connected: true, notifies: false).detail,
+                        wrapped > 0 ? count(wrapped, "wrapped up first.", "wrapped up first.") : nil,
+                        cut > 0 ? count(cut, "was cut off mid-task.", "were cut off mid-task.") : nil]
+            notes.append(Note(id: "stop-\(stamp(new.resumeAt))",
+                              title: new.resumeAt.map { "Claude stopped until \(Fmt.clock($0, now: new.now))" }
+                                ?? "Claude stopped before paid credits",
+                              body: body.compactMap { $0 }.joined(separator: " ")))
         }
-        return "Usage Guard, " + stateTitle.lowercased() + (usage.isEmpty ? "" : ", " + usage.joined(separator: ", "))
-    }
-
-    /// Chats stopped by their own rules right now.
-    var blockedChats: [Chat] { sessions.filter(\.blocked) }
-
-    /// Idle time after which "Settle idle" hides a chat. Matches the guard's default.
-    static let settleIdleSeconds = 3600
-
-    /// Chats "Settle idle" would hide: idle for an hour and not stopped by their own rules.
-    var idleChats: [Chat] {
-        sessions.filter { !$0.blocked && ($0.lastSeen.map { now - $0 >= Double(Self.settleIdleSeconds) } ?? false) }
-    }
-
-    /// What the guard still enforces while early stops are paused or off.
-    var protectionSummary: String {
-        if legacyContract {
-            return pausedUntil == nil ? "Claude can run into paid credits." : "Still stops Claude before paid credits are used."
+        if was == .stopped && now != .stopped, let resume = old.resumeAt, new.now >= resume {
+            let ready = new.sessions.filter { $0.phase == .wrapped || $0.phase == .stopped }.count
+            notes.append(Note(id: "reset-\(stamp(resume))", title: "Claude can continue",
+                              body: "Your limit has reset." + (ready > 0
+                                ? " " + count(ready, "is ready to pick up.", "are ready to pick up.") : "")))
         }
-        switch (creditsAllowed, strict) {
-        case (false, true): return "Credit and strict protection still apply."
-        case (false, false): return "Credit protection still applies; strict mode is off."
-        case (true, true): return "Paid credits are allowed, so Claude can spend them. Strict mode still applies."
-        case (true, false): return "Paid credits are allowed and strict mode is off, so nothing stops Claude from spending them."
+        if old.wrappingChats.isEmpty && !new.wrappingChats.isEmpty, let w = new.nearLimit.first, let r = new.reading(for: w) {
+            notes.append(Note(id: "wrap-\(w.rawValue)-\(stamp(r.resetsAt))",
+                              title: "\(w.title) limit at \(Fmt.percent(r.usedPct))",
+                              body: count(new.wrappingChats.count, "is", "are")
+                                + " wrapping up. Open Usage Guard to keep one going."))
         }
-    }
-
-    var pauseMessage: String {
-        let head = pausedUntil.map { "Early stops paused until \(Fmt.clock($0))." } ?? "Early stops are off."
-        return head + " " + protectionSummary
-    }
-
-    /// "Resumes in 2h14m (14:20)." only when the resume time is still ahead.
-    private var resumeSentence: String? {
-        guard let r = resumeAt, r > now else { return nil }
-        return "Resumes in \(Fmt.span(r - now)) (\(Fmt.clock(r)))."
-    }
-
-    /// Banner text while Claude is stopped.
-    var blockingMessage: String {
-        if protectionBlocking {
-            let why = reasons.first ?? dataIssue ?? "credit or strict protection"
-            let tail = [resumeSentence, "Pause and Off don't lift this."].compactMap { $0 }.joined(separator: " ")
-            return "Protection stopped Claude: \(why). \(tail)"
+        let before = Dictionary((old.sessions + old.settled).map { ($0.id, $0.blocked) }, uniquingKeysWith: { a, _ in a })
+        for chat in new.sessions + new.settled where chat.blocked && before[chat.id] != true {
+            notes.append(Note(id: "chat-\(chat.id)-\(chat.rules.budgetUsd ?? 0)", title: chat.displayName,
+                              body: new.rowStatus(chat).text + "."))
         }
-        let over = windows.filter { !$0.expired && $0.usedPct >= threshold(forName: $0.name) }
-            .map { "\($0.label) window at \(Int($0.usedPct.rounded()))%" }
-        let why = over.isEmpty ? (reasons.first ?? "usage limit reached") : over.joined(separator: " and ")
-        return "Claude is stopped: \(why)." + (resumeSentence.map { " " + $0 } ?? "")
-    }
-
-    /// Why there is no usable reading and how to get one; nil when readings are fine.
-    var dataGuidance: DataGuidance? {
-        guard dataIssue != nil || !hasLiveReading else { return nil }
-        let firstUse = source == nil && dataTs == nil
-        let raw = dataIssue ?? (windows.isEmpty ? "No usage reading yet" : "Waiting for a new reading")
-        let headline = raw.prefix(1).uppercased() + raw.dropFirst()
-        var steps: [String] = []
-        if firstUse {
-            steps.append("First use: Claude may need one response to report usage.")
-        } else if !windows.isEmpty && !hasLiveReading {
-            steps.append("The last window has reset, so the old reading no longer counts.")
-        }
-        if let e = usageApiError, usageApi == true {
-            steps.append("Anthropic usage check failed: \(e).")
-        }
-        if strict && !legacyContract {
-            steps.append("Check your allowance. Type !guard refresh in the chat for a one-prompt update with possible charges. Strict mode stays on.")
-        } else {
-            steps.append("Check your allowance before sending a short prompt in T3 Code or Claude Code.")
-        }
-        if !strict {
-            steps.append("Strict mode is off. Missing usage may go unchecked. Turn it back on after the prompt.")
-        }
-        steps.append("Stop levels are saved while you wait.")
-        return DataGuidance(headline: headline, steps: steps)
-    }
-
-    /// Title for the notification about the latest block.
-    var blockNotificationTitle: String {
-        if lastBlock?.scope == "chat" { return "Usage Guard stopped a chat" }
-        return protectionBlocking && blocking ? "Usage Guard protection stopped Claude" : "Usage Guard stopped Claude"
-    }
-
-    /// Body text for the notification about the latest block, naming the chat for chat blocks.
-    var blockNotificationBody: String {
-        if let b = lastBlock, b.scope == "chat" {
-            let chat = sessions.first { $0.sessionId == b.sessionId }
-            let name = chat?.displayName ?? b.title ?? "A chat"
-            return "\(name): \(chat?.blockReason ?? "chat rule reached")."
-        }
-        guard blocking else { return "Claude was stopped earlier and can run again." }
-        let reason = reasons.first ?? (protectionBlocking ? "Credit or strict protection" : "Plan usage reached the stop level")
-        let resume = resumeSentence.map { " " + $0 } ?? ""
-        let lock = protectionBlocking ? " Pause and Off don't lift this." : ""
-        return reason + "." + resume + lock
-    }
-
-    var menuBarSymbol: String {
-        switch state {
-        case .ok: return "gauge.with.dots.needle.33percent"
-        case .warning: return "gauge.with.dots.needle.67percent"
-        case .blocking: return "hand.raised.fill"
-        case .paused, .pausedIndefinitely: return "pause.circle"
-        case .noData: return "gauge.with.dots.needle.0percent"
-        }
+        return notes
     }
 }
 
@@ -398,38 +367,44 @@ enum Fmt {
         usd == usd.rounded() ? String(format: "$%.0f", usd) : money(usd)
     }
 
-    /// "95%"
-    static func percent(_ value: Double) -> String { "\(Int(value.rounded()))%" }
+    /// Rounds down, so 99.6% never reads as a used-up limit.
+    static func percent(_ value: Double) -> String { "\(Int(value))%" }
 
-    /// Stop-level menu choices, plus the current value when it isn't one of them.
-    static func thresholdChoices(current: Double) -> [Int] {
-        let base = [80, 85, 90, 95, 98]
-        let cur = Int(current.rounded())
-        return base.contains(cur) ? base : (base + [cur]).sorted()
+    /// Preset menu values, plus the current one when it isn't a preset.
+    static func choices<T: Comparable>(_ presets: [T], current: T) -> [T] {
+        presets.contains(current) ? presets : (presets + [current]).sorted()
     }
 
-    /// Budget menu choices, in dollars.
-    static let budgetChoices: [Double] = [1, 2, 5, 10, 20]
+    /// "1 hour", "12 hours", "1 day", "90 minutes"
+    static func duration(_ seconds: Int) -> String {
+        func unit(_ n: Int, _ name: String) -> String { "\(n) \(name)\(n == 1 ? "" : "s")" }
+        if seconds == 0 { return "Never" }
+        if seconds % 86400 == 0 { return unit(seconds / 86400, "day") }
+        if seconds % 3600 == 0 { return unit(seconds / 3600, "hour") }
+        return unit(max(1, seconds / 60), "minute")
+    }
 
-    /// "now", "45m", "2h14m", "3d4h"
-    static func span(_ seconds: Double) -> String {
+    /// "just now", "idle 8m", "idle 2h", "idle 3d"
+    static func idle(_ seconds: Double) -> String {
         let s = Int(seconds)
-        if s <= 0 { return "now" }
-        let d = s / 86400, h = s % 86400 / 3600, m = s % 3600 / 60
-        if d > 0 { return "\(d)d\(h)h" }
-        if h > 0 { return String(format: "%dh%02dm", h, m) }
-        return "\(max(m, 1))m"
+        if s < 60 { return "just now" }
+        if s < 3600 { return "idle \(s / 60)m" }
+        return s < 86400 ? "idle \(s / 3600)h" : "idle \(s / 86400)d"
     }
 
-    /// "just now", "3m ago", "2h05m ago"
-    static func ago(_ ts: Double, now: Double) -> String {
-        let s = now - ts
-        return s < 60 ? "just now" : "\(span(s)) ago"
+    /// "05:10" within the next or last 20 hours, "Tue 05:10" further away.
+    static func clock(_ ts: Double, now: Double) -> String {
+        format(ts, abs(ts - now) < 20 * 3600 ? "HH:mm" : "EEE HH:mm")
     }
 
-    static func clock(_ ts: Double) -> String {
+    /// Short enough for the limit rows: "05:10" or "Tue".
+    static func reset(_ ts: Double, now: Double) -> String {
+        format(ts, abs(ts - now) < 20 * 3600 ? "HH:mm" : "EEE")
+    }
+
+    private static func format(_ ts: Double, _ pattern: String) -> String {
         let f = DateFormatter()
-        f.dateFormat = Calendar.current.isDateInToday(Date(timeIntervalSince1970: ts)) ? "HH:mm" : "EEE HH:mm"
+        f.dateFormat = pattern
         return f.string(from: Date(timeIntervalSince1970: ts))
     }
 }

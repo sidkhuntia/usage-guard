@@ -13,9 +13,9 @@ Usage Guard should let people use their included Claude Code allowance confident
 
 The last row is a future capability. Neither transcript prices nor a percentage crossing can split a request between included and paid usage. An account-wide balance change also cannot identify which concurrent chat spent it. Never present unavailable billing as zero. Require attributable provider records, deduplication and reconciliation after delayed updates before offering paid dollar caps. Keep the existing estimated-cost budget optional and separate.
 
-## First release policy
+## Policy
 
-The Claude default profile has separate five-hour and weekly limits. They start at 95%. A reset in one window cannot clear a stop in the other. A pause or exemption skips only these early stops. Credit permission is separate and defaults to blocked. Strict protection defaults to enabled. A user must explicitly relax it to proceed without reliable readings. A per-chat rule can tighten these controls.
+Finishing cleanly comes first. Each window has a wrap-up level (90% five-hour, 95% weekly) where Claude is asked to finish and save its work. The hard stop is at 100%, before paid credits, and only an explicit choice lifts it. Hard stops below 100% and strict mode (stop when usage can't be read) remain available from the command line but are off by default: in daily use they stopped work that was nowhere near a limit. A pause or a chat set to keep going skips the wrap-up only. A per-chat rule can tighten these controls.
 
 ## Adding accounts and vendors
 

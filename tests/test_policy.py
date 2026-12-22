@@ -22,74 +22,67 @@ STATUS_KEYS = {"five_hour_threshold", "seven_day_threshold", "credits_allowed", 
                "protection_blocking", "paid_usd", "provider", "account_id"}
 
 
+DEFAULTS = {"wrap_up_five_hour": 90.0, "wrap_up_seven_day": 95.0,
+            "five_hour_threshold": 100.0, "seven_day_threshold": 100.0,
+            "credits_allowed": False, "strict": False, "usage_api": True, "settle_after": 3600}
+
+
 class PolicyStore(GuardTestCase):
-    def test_defaults_are_the_protective_ones(self):
-        p = ug.load_policy(self.paths)
-        self.assertEqual(p, {"five_hour_threshold": 95.0, "seven_day_threshold": 95.0,
-                             "credits_allowed": False, "strict": True, "usage_api": True})
+    policy = None
+
+    def stored(self, text):
+        os.makedirs(self.paths.account_dir, exist_ok=True)
+        self.write_file(self.paths.policy, text if isinstance(text, str) else json.dumps(text))
+        return ug.load_policy(self.paths)
+
+    def test_defaults(self):
+        self.assertEqual(ug.load_policy(self.paths), DEFAULTS)
 
     def test_lives_under_provider_and_account_namespace(self):
-        ug.update_policy(self.paths, five_hour=80)
+        ug.update_policy(self.paths, five_hour_threshold=80)
         want = os.path.join(self.paths.dir, "providers", "claude", "accounts", "default", "policy.json")
         self.assertEqual(self.paths.policy, want)
         stored = ug.read_json(want)
-        self.assertEqual((stored["provider"], stored["account_id"]), ("claude", "default"))
+        self.assertEqual((stored["version"], stored["provider"], stored["account_id"]), (2, "claude", "default"))
         self.assertEqual(stored["five_hour_threshold"], 80.0)
 
-    def test_legacy_threshold_file_seeds_both_windows(self):
+    def test_version_1_levels_become_wrap_up_levels(self):
+        old = {"version": 1, "five_hour_threshold": 85.0, "seven_day_threshold": 95.0,
+               "credits_allowed": True, "strict": True, "usage_api": False}
+        want = dict(DEFAULTS, wrap_up_five_hour=85.0, credits_allowed=True, usage_api=False)
+        self.assertEqual(self.stored(old), want)
+        ug.update_policy(self.paths, settle_after=60)  # the first change writes version 2
+        self.assertEqual(ug.load_policy(self.paths), dict(want, settle_after=60))
+        self.assertEqual(self.stored(dict(old, five_hour_threshold=95.0))["wrap_up_five_hour"], 90.0)
+
+    def test_legacy_threshold_file_seeds_both_wrap_up_levels(self):
         self.write_file(self.paths.threshold, "88\n")
         p = ug.load_policy(self.paths)
-        self.assertEqual((p["five_hour_threshold"], p["seven_day_threshold"]), (88.0, 88.0))
+        self.assertEqual((p["wrap_up_five_hour"], p["wrap_up_seven_day"]), (88.0, 88.0))
         self.assertFalse(os.path.exists(self.paths.policy))  # reading never writes
-
-    def test_first_update_materialises_the_legacy_value(self):
-        self.write_file(self.paths.threshold, "88\n")
-        ug.update_policy(self.paths, five_hour=70)
-        p = ug.load_policy(self.paths)
-        self.assertEqual((p["five_hour_threshold"], p["seven_day_threshold"]), (70.0, 88.0))
+        ug.update_policy(self.paths, wrap_up_five_hour=70)
         os.remove(self.paths.threshold)  # no longer needed
-        self.assertEqual(ug.load_policy(self.paths)["seven_day_threshold"], 88.0)
-
-    def test_policy_beats_legacy_file(self):
-        self.write_file(self.paths.threshold, "88\n")
-        ug.update_policy(self.paths, five_hour=70, seven_day=60)
         p = ug.load_policy(self.paths)
-        self.assertEqual((p["five_hour_threshold"], p["seven_day_threshold"]), (70.0, 60.0))
+        self.assertEqual((p["wrap_up_five_hour"], p["wrap_up_seven_day"]), (70.0, 88.0))
 
-    def test_corrupt_or_hand_edited_policy_never_switches_protection_off(self):
-        os.makedirs(self.paths.account_dir)
-        for text in ("{not json", "[]", "null", json.dumps({"strict": "off", "credits_allowed": "true",
-                                                            "five_hour_threshold": "abc",
-                                                            "seven_day_threshold": 0}),
-                     json.dumps({"strict": 0, "credits_allowed": 1, "five_hour_threshold": 500})):
-            self.write_file(self.paths.policy, text)
-            p = ug.load_policy(self.paths)
-            self.assertEqual(p, {"five_hour_threshold": 95.0, "seven_day_threshold": 95.0,
-                                 "credits_allowed": False, "strict": True, "usage_api": True}, text)
+    def test_corrupt_or_hand_edited_policy_never_allows_credits(self):
+        for text in ("{not json", "[]", "null",
+                     {"version": 2, "strict": "off", "credits_allowed": "true", "five_hour_threshold": "abc",
+                      "wrap_up_five_hour": 0, "settle_after": -5},
+                     {"version": 2, "strict": 1, "credits_allowed": 1, "seven_day_threshold": 500,
+                      "settle_after": "soon"}):
+            self.assertEqual(self.stored(text), DEFAULTS, text)
 
     def test_each_field_falls_back_on_its_own(self):
-        self.write_file(self.paths.threshold, "90")
-        os.makedirs(self.paths.account_dir)
-        self.write_file(self.paths.policy, json.dumps({"five_hour_threshold": 80, "seven_day_threshold": "x",
-                                                       "strict": False}))
-        p = ug.load_policy(self.paths)
-        self.assertEqual((p["five_hour_threshold"], p["seven_day_threshold"]), (80.0, 90.0))
-        self.assertFalse(p["strict"])
-        self.assertFalse(p["credits_allowed"])
-
-    def test_set_threshold_is_the_legacy_both_windows_setter(self):
-        ug.set_threshold(self.paths, 80)
-        p = ug.load_policy(self.paths)
-        self.assertEqual((p["five_hour_threshold"], p["seven_day_threshold"]), (80.0, 80.0))
-        with self.assertRaises(ValueError):
-            ug.set_threshold(self.paths, 0)
+        p = self.stored({"version": 2, "five_hour_threshold": 80, "wrap_up_seven_day": "x", "strict": True})
+        self.assertEqual(p, dict(DEFAULTS, five_hour_threshold=80.0, strict=True))
 
     def test_invalid_update_writes_nothing(self):
-        for bad in (0, 101, "abc", float("nan"), float("inf"), True, None):
-            if bad is None:
-                continue
+        for bad in (0, 101, "abc", float("nan"), float("inf"), True):
             with self.assertRaises(ValueError, msg=repr(bad)):
-                ug.update_policy(self.paths, five_hour=60, seven_day=bad)
+                ug.update_policy(self.paths, wrap_up_five_hour=60, seven_day_threshold=bad)
+        with self.assertRaises(ValueError):
+            ug.update_policy(self.paths, nonsense=1)
         self.assertFalse(os.path.exists(self.paths.policy))
 
 
@@ -130,12 +123,38 @@ class PolicyCli(GuardTestCase):
             self.assertEqual(ug.read_text(self.paths.policy), before, argv)
 
     def test_strict_off_repairs_a_corrupt_policy_file(self):
-        os.makedirs(self.paths.account_dir)
         self.write_file(self.paths.policy, "{not json")
         s = self.cli("--strict", "off")
         self.assertFalse(s["strict"])
-        self.assertEqual(s["five_hour_threshold"], 95.0)
+        self.assertEqual(s["wrap_up_five_hour"], 90.0)
         self.assertFalse(s["credits_allowed"])
+
+
+class WithoutStrict(GuardTestCase):
+    """The defaults: unreadable usage is reported, never a stop. A used-up limit still is one."""
+    policy = None
+
+    def test_missing_data_does_not_stop(self):
+        s = ug.evaluate(self.paths, NOW)
+        self.assertIn("no usage reading", s["data_issue"])
+        self.assertFalse(s["blocking"] or s["would_block"])
+        self.assertEqual(self.hook(), "")
+
+    def test_an_old_reading_of_a_full_window_still_stops(self):
+        self.write_log("a", [t3_event_line(NOW - 1800, five=1.0)])
+        s = ug.evaluate(self.paths, NOW)
+        self.assertIn("stale", s["data_issue"])
+        self.assertTrue(s["protection_blocking"])
+        out = json.loads(self.hook())["stopReason"]
+        self.assertIn("5h limit used up", out)
+        self.assertIn("Resumes automatically in 1h00m", out)
+        self.assertNotIn("Pause", out)
+
+    def test_an_early_stop_of_100_is_no_early_stop(self):
+        ug.update_policy(self.paths, credits_allowed=True)
+        self.write_log("a", [t3_event_line(NOW - 5, five=1.0, overage=True)])
+        self.assertFalse(ug.evaluate(self.paths, NOW)["would_block"])
+        self.assertEqual(self.hook(), "")
 
 
 class StatusContract(GuardTestCase):
@@ -186,7 +205,7 @@ class StatusContract(GuardTestCase):
 
 class IndependentThresholds(GuardTestCase):
     def test_each_window_uses_its_own_limit(self):
-        ug.update_policy(self.paths, five_hour=90, seven_day=98)
+        ug.update_policy(self.paths, five_hour_threshold=90, seven_day_threshold=98)
         self.write_log("a", [t3_event_line(NOW - 5, five=0.91, seven=0.97)])
         s = ug.evaluate(self.paths, NOW)
         self.assertTrue(s["blocking"])
@@ -200,7 +219,7 @@ class IndependentThresholds(GuardTestCase):
         self.assertIn("7d window at 98%", s["reasons"][0])
 
     def test_seven_day_only_limit_does_not_stop_five_hour(self):
-        ug.update_policy(self.paths, seven_day=50)
+        ug.update_policy(self.paths, seven_day_threshold=50)
         self.write_log("a", [t3_event_line(NOW - 5, five=0.90, seven=0.40)])
         self.assertFalse(ug.evaluate(self.paths, NOW)["blocking"])
         self.write_log("a", [t3_event_line(NOW - 5, five=0.10, seven=0.50)])
@@ -216,18 +235,18 @@ class IndependentThresholds(GuardTestCase):
         self.assertIn("7d window at 96%", s["reasons"][0])
 
     def test_resume_at_is_the_reset_of_the_window_that_blocks(self):
-        ug.update_policy(self.paths, five_hour=90, seven_day=98)
+        ug.update_policy(self.paths, five_hour_threshold=90, seven_day_threshold=98)
         self.write_log("a", [t3_event_line(NOW - 5, five=0.50, seven=0.99)])
         self.assertEqual(ug.evaluate(self.paths, NOW)["resume_at"], NOW + 86400)
 
     def test_override_threshold_applies_to_both(self):
-        ug.update_policy(self.paths, five_hour=99, seven_day=99)
+        ug.update_policy(self.paths, five_hour_threshold=99, seven_day_threshold=99)
         self.write_log("a", [t3_event_line(NOW - 5, five=0.30, seven=0.30)])
         s = ug.evaluate(self.paths, NOW, {"threshold": 20})
         self.assertEqual(len(s["reasons"]), 2)
 
     def test_unknown_window_uses_the_stricter_limit(self):
-        ug.update_policy(self.paths, five_hour=60, seven_day=90)
+        ug.update_policy(self.paths, five_hour_threshold=60, seven_day_threshold=90)
         self.assertEqual(ug.window_limit("seven_day_opus", 60.0, 90.0), 90.0)
         self.assertEqual(ug.window_limit("five_hour", 60.0, 90.0), 60.0)
         self.assertEqual(ug.window_limit("monthly", 60.0, 90.0), 60.0)
@@ -394,7 +413,7 @@ class BypassRules(GuardTestCase):
             ug.set_pause(self.paths, until)
             s = ug.evaluate(self.paths, NOW)
             self.assertTrue(s["blocking"] and s["protection_blocking"], until)
-            self.assertIn("plan window exhausted", s["reasons"][0])
+            self.assertIn("5h limit used up", s["reasons"][0])
             self.assertNotEqual(self.hook(), "")
         self.good(five=0.5, seven=0.5, overage=True)
         for until in (NOW + 600, None):
@@ -598,11 +617,14 @@ class GuardCommandsStillWork(ChatCase):
 
 
 class FailClosedOutput(GuardTestCase):
-    def test_unreadable_policy_counts_as_strict(self):
-        with mock.patch.object(ug, "load_policy", side_effect=OSError("denied")):
-            out = json.loads(ug.fail_closed_output(self.paths, RuntimeError("x")))
+    def test_strict_stops_after_an_internal_error(self):
+        out = json.loads(ug.fail_closed_output(self.paths, RuntimeError("x")))
         self.assertIs(out["continue"], False)
         self.assertIn("--strict off", out["stopReason"])
+
+    def test_unreadable_policy_counts_as_the_default(self):
+        with mock.patch.object(ug, "load_policy", side_effect=OSError("denied")):
+            self.assertEqual(ug.fail_closed_output(self.paths, RuntimeError("x")), "")
 
     def test_strict_off_allows_after_an_internal_error(self):
         ug.update_policy(self.paths, strict=False)
@@ -633,10 +655,11 @@ class RecoverySubprocess(GuardTestCase):
                 self.assertNotEqual(self.run_script(python).stdout, "")
 
     def test_cli_rejects_bad_policy_with_a_message(self):
+        before = ug.read_text(self.paths.policy)
         r = self.run_script(sys.executable, ["--credits", "maybe"])
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("--credits needs allow or block", r.stderr)
-        self.assertFalse(os.path.exists(self.paths.policy))
+        self.assertEqual(ug.read_text(self.paths.policy), before)
 
     def test_crash_in_the_hook_blocks_under_strict_and_allows_without(self):
         # a policy-independent crash: stdin that is not text the script can even decode

@@ -13,7 +13,7 @@ CLAUDE = Path.home() / ".claude"
 STATE = CLAUDE / "usage-guard"
 SETTINGS = CLAUDE / "settings.json"
 ORIGINAL = STATE / "statusline-original.json"
-EVENTS = ("UserPromptSubmit", "PreToolUse", "PostToolBatch")
+EVENTS = ("UserPromptSubmit", "PreToolUse", "PostToolBatch", "Stop")
 spec = importlib.util.spec_from_file_location("config", ROOT / "statusline-config.py")
 config = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(config)

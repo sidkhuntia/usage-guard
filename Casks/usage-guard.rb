@@ -1,6 +1,6 @@
 cask "usage-guard" do
-  version "0.3.0-alpha.1"
-  sha256 "dcdf5c14478311327a51222354bc6aa4867b746f0c2d97cb070da7c4396a95b4"
+  version "0.4.0-alpha.1"
+  sha256 "8e78f97d85157ff7f9a38318b2635798938a19464cfd2f178fc53abe8142b49f"
 
   url "https://github.com/sidkhuntia/usage-guard/releases/download/v#{version}/Usage-Guard-macOS.zip"
   name "Usage Guard"
