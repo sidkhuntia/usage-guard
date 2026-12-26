@@ -6,15 +6,23 @@ Run Claude Code hard on your subscription without work dying halfway or surprise
 
 ## Install on macOS
 
-Requires macOS 14 or later and Claude Code. The universal app includes Python for Apple silicon and Intel. T3 Code, Xcode and a separate Python installation are optional for the packaged app.
-
-Run this in Terminal. The repository is private, so it needs the [GitHub CLI](https://cli.github.com) signed in (`gh auth login`) with access:
+Requires macOS 14 or later and Claude Code. The universal app includes Python for Apple silicon and Intel.
 
 ```bash
-gh api -H 'Accept: application/vnd.github.raw' repos/sidkhuntia/usage-guard/contents/scripts/get.sh | bash
+curl -fsSL https://raw.githubusercontent.com/sidkhuntia/usage-guard/main/scripts/get.sh | bash
 ```
 
-It downloads the newest release, checks its checksum, installs the app, connects Claude Code and opens it. Restart Claude Code afterwards. Run the same line to upgrade. A download made this way is not quarantined, so macOS does not stop the unnotarized app.
+It downloads the newest release, checks its checksum, installs the app, connects Claude Code and opens it. Restart Claude Code afterwards. Run the same line to upgrade.
+
+This alpha is ad-hoc signed and Apple has not notarized it. A download made with `curl` is not quarantined, so macOS does not check it before it runs. [Read the script](scripts/get.sh) first if you want to know what it does.
+
+### Homebrew
+
+```bash
+brew install --cask sidkhuntia/tap/usage-guard
+```
+
+Homebrew keeps the quarantine flag, so macOS blocks the first launch: open System Settings, choose Privacy & Security, then **Open Anyway**. Open Usage Guard to connect Claude Code, then restart Claude Code. `brew uninstall --cask sidkhuntia/tap/usage-guard` removes it.
 
 ### By hand
 
@@ -22,27 +30,9 @@ It downloads the newest release, checks its checksum, installs the app, connects
 2. Drag **Usage Guard.app** to Applications. Keep its name unchanged.
 3. Open the app and choose **Connect Claude Code**. Restart Claude Code.
 
-This alpha is ad-hoc signed. Apple has not notarized it, so macOS may block the download. The source build below is an alternative. Older releases with an Install.command launcher use a different installer.
-
-**Upgrading** — quit Usage Guard and replace the app in the same location. Reopen it. The hooks run from the app bundle and update along with it. When migrating from the script installer, use Connect Claude Code to replace existing registrations. If you have a second copy, remove its login item and quit it before launching the new one.
+**Upgrading by hand** — quit Usage Guard and replace the app in the same location. Reopen it. The hooks run from the app bundle and update along with it. When migrating from the script installer, use Connect Claude Code to replace existing registrations. If you have a second copy, remove its login item and quit it before launching the new one.
 
 **Removing** — choose the gear, then Disconnect, before deleting the app. This restores the previous status line and removes the four hooks. Restart Claude Code. Local history and settings backups remain on disk.
-
-## Homebrew
-
-The cask lives in this repository. For private testing, use a GitHub account with access, SSH access for Git and an authenticated GitHub CLI. Review the [cask](Casks/usage-guard.rb) before trusting it. The first two commands add the tap and trust only this cask. The download step puts the authenticated release in Homebrew’s cache for checksum verification.
-
-```bash
-brew tap sidkhuntia/usage-guard git@github.com:sidkhuntia/usage-guard.git
-brew trust --cask sidkhuntia/usage-guard/usage-guard
-cask=sidkhuntia/usage-guard/usage-guard
-archive="$(brew --cache --cask "$cask")"
-mkdir -p "$(dirname "$archive")"
-gh release download v0.4.0-alpha.1 -R sidkhuntia/usage-guard -p Usage-Guard-macOS.zip -O "$archive"
-brew install --cask "$cask"
-```
-
-Open Usage Guard to connect Claude Code. Use `brew uninstall --cask sidkhuntia/usage-guard/usage-guard` to remove it. Once the repository and release are public, the cache step can be skipped and the tap can use HTTPS.
 
 ## Build from source
 
@@ -127,7 +117,7 @@ See the [release plan](RELEASE.md) for validation gates and future integrations.
 
 ## Releases and updates
 
-**Check for updates** in Settings opens [Releases](https://github.com/sidkhuntia/usage-guard/releases) for private alpha builds. Automatic updates require a signed Sparkle feed. See [Distribution](DISTRIBUTION.md) for packaging, Homebrew, testing and signing.
+**Check for updates** in Settings opens [Releases](https://github.com/sidkhuntia/usage-guard/releases) for alpha builds. Automatic updates require a signed Sparkle feed. See [Distribution](DISTRIBUTION.md) for packaging, Homebrew, testing and signing.
 
 ## License
 

@@ -9,7 +9,7 @@ work=""
 
 die() { echo "Usage Guard: $*" >&2; exit 1; }
 
-# The GitHub CLI reaches private releases; plain curl is enough for public ones.
+# Use the GitHub CLI when signed in (higher API limits), otherwise plain curl.
 download() {
   local tag
   if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
@@ -20,7 +20,7 @@ download() {
     gh release download "$tag" --repo "$repo" --pattern "$zip" --pattern SHA256SUMS --dir "$work"
   else
     curl -fsSL -o "$work/releases.json" "https://api.github.com/repos/$repo/releases?per_page=1" \
-      || die "cannot read releases. For a private repository, install the GitHub CLI and run: gh auth login"
+      || die "cannot read releases from GitHub. Try again in a few minutes."
     tag=$(plutil -extract 0.tag_name raw -o - "$work/releases.json") || die "no release found."
     echo "Downloading $tag"
     for file in "$zip" SHA256SUMS; do

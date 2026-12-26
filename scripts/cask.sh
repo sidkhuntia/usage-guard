@@ -26,6 +26,10 @@ cask "usage-guard" do
               sudo:       false,
             }
 
-  caveats "Open Usage Guard once to connect Claude Code, then restart Claude Code."
+  caveats <<~EOS
+    Open Usage Guard once to connect Claude Code, then restart Claude Code.
+    This preview is not notarized. If macOS blocks it, open System Settings,
+    choose Privacy & Security, then Open Anyway.
+  EOS
 end
 RUBY
