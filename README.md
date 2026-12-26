@@ -8,6 +8,16 @@ Run Claude Code hard on your subscription without work dying halfway or surprise
 
 Requires macOS 14 or later and Claude Code. The universal app includes Python for Apple silicon and Intel. T3 Code, Xcode and a separate Python installation are optional for the packaged app.
 
+Run this in Terminal. The repository is private, so it needs the [GitHub CLI](https://cli.github.com) signed in (`gh auth login`) with access:
+
+```bash
+gh api -H 'Accept: application/vnd.github.raw' repos/sidkhuntia/usage-guard/contents/scripts/get.sh | bash
+```
+
+It downloads the newest release, checks its checksum, installs the app, connects Claude Code and opens it. Restart Claude Code afterwards. Run the same line to upgrade. A download made this way is not quarantined, so macOS does not stop the unnotarized app.
+
+### By hand
+
 1. Download **Usage-Guard-macOS.zip** from [Releases](https://github.com/sidkhuntia/usage-guard/releases). Extract it.
 2. Drag **Usage Guard.app** to Applications. Keep its name unchanged.
 3. Open the app and choose **Connect Claude Code**. Restart Claude Code.
