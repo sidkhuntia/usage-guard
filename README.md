@@ -4,6 +4,8 @@ Run Claude Code hard on your subscription without work dying halfway or surprise
 
 **Pre-release.** One Claude subscription per macOS user is supported. The default profile is a local label. It does not authenticate or distinguish subscriptions. Use the same account in T3 Code and the terminal. Account switching, ChatGPT and credits-only accounts are outside this release.
 
+Website: [usage-guard.sidkhuntia.in](https://usage-guard.sidkhuntia.in)
+
 ## Install on macOS
 
 Requires macOS 14 or later and Claude Code. The universal app includes Python for Apple silicon and Intel.
@@ -114,6 +116,10 @@ The guard reads local provider logs and chat transcripts. Its state in `~/.claud
 
 See the [release plan](RELEASE.md) for validation gates and future integrations.
 
+
+## Website
+
+The site is static HTML in `site/public`. Deploy it with `wrangler deploy` from `site/`. Its panel images come from the app's `--render` flag and the fixtures.
 
 ## Releases and updates
 

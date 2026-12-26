@@ -1,0 +1,6 @@
+{
+  "name": "usage-guard-site",
+  "compatibility_date": "2026-12-01",
+  "assets": { "directory": "./public" },
+  "routes": [{ "pattern": "usage-guard.sidkhuntia.in", "custom_domain": true }]
+}

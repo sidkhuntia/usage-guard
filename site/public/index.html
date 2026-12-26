@@ -1,0 +1,241 @@
+<!doctype html>
+<!-- software · palette from the app (cool grey, near-black ink, its wrap-up orange) · Host Grotesk + JetBrains Mono · hero centred · nav-centre · footer-statement · close-type · rhythm space · buttons arrow · mark: the gauge · moment word-highlight -->
+<html lang="en" data-type="software" data-radius="soft" data-ground="sky" data-buttons="arrow" data-motion>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Usage Guard: Claude Code limits in your Mac menu bar</title>
+<meta name="description" content="A free macOS app that asks Claude Code to save its work before a subscription limit and stops it before paid credits.">
+<meta name="site-kind" content="software">
+<meta name="page-type" content="software">
+<link rel="canonical" href="https://usage-guard.sidkhuntia.in/">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Usage Guard: Claude Code limits in your Mac menu bar">
+<meta property="og:description" content="Claude saves its work before a limit hits, and stops before paid credits.">
+<meta property="og:url" content="https://usage-guard.sidkhuntia.in/">
+<meta property="og:image" content="https://usage-guard.sidkhuntia.in/share.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#eef0f2">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Host+Grotesk:wght@400..700&family=JetBrains+Mono:wght@400..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/system.css">
+<link rel="stylesheet" href="assets/ui/cards.css">
+<link rel="stylesheet" href="assets/motion/motion.css">
+<link rel="stylesheet" href="assets/backgrounds/backgrounds.css">
+<link rel="stylesheet" href="assets/layout/layout.css">
+<style>
+:root {
+  --p-bg: #eef0f2; --p-surface: #e2e5e9; --p-ink: #16181b; --p-muted: #484b4f;
+  --p-accent: #a94700; --p-accent-ink: #ffffff; --p-action: #a94700; --p-action-ink: #ffffff;
+  --p-inv-bg: #16181b; --p-inv-surface: #222427; --p-inv-ink: #eef0f2; --p-inv-muted: #a5a8ab;
+  --p-inv-accent: #ff9b45; --p-inv-accent-ink: #16181b; --p-inv-action: #ff9b45; --p-inv-action-ink: #16181b;
+  --font-display: "Host Grotesk", system-ui, sans-serif;
+  --font-text: "Host Grotesk", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, Menlo, monospace;
+  --display-weight: 500; --display-tracking: -0.035em; --display-tracking-xl: -0.04em;
+}
+.nav__link { font-size: 16px; }
+.mark--gauge { width: 22px; height: 22px; border-radius: 6px; background: var(--ink) linear-gradient(#ff8a1f, #ff8a1f) 18% 50% / 52% 4px no-repeat; }
+.shot { display: block; width: 100%; height: auto; background: #fff; border: 1px solid rgb(22 24 27 / .12); border-radius: var(--r-lg); }
+.hero--centred h1 { max-width: 18ch; }
+.hero__window > .ly-piece.panel-shot { width: min(440px, calc(100% - 48px)); }
+.states figure { margin: 0; }
+.states .shot { aspect-ratio: 688 / 702; object-fit: cover; object-position: top; }
+.states h3 { margin: var(--s-5) 0 var(--s-2); font-size: 20px; }
+.states p { margin: 0; color: var(--muted); }
+.choices { margin: var(--s-7) 0 0; }
+.choices div { display: grid; grid-template-columns: 140px 1fr; gap: var(--s-4); padding: var(--s-4) 0; border-bottom: 1px solid var(--line); }
+.choices dt { font-weight: 500; }
+.choices dd { margin: 0; color: var(--muted); }
+#chats .shot, #questions .shot { max-width: 384px; }
+@media (min-width: 1024px) { #chats .shot, #questions .shot { margin-left: auto; } }
+@media (min-width: 640px) and (max-width: 1023px) { .states > figure { grid-column: span 4; } .states h3 { font-size: 16px; } #install .shot { max-width: 420px; margin-top: var(--s-6); } }
+.cmd-label { margin: 0 0 var(--s-2); color: var(--muted); font-size: 14px; }
+.cmd { display: grid; justify-items: start; gap: var(--s-3); margin-bottom: var(--s-7); }
+.cmd code { font: 400 14px/1.7 var(--font-mono); overflow-wrap: anywhere; min-width: 0; max-width: 100%; }
+.note { margin: var(--s-5) 0 0; color: var(--muted); max-width: 62ch; }
+.note a { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
+.faq h3 { font-size: 20px; margin: 0 0 var(--s-2); }
+.faq p { margin: 0; color: var(--muted); }
+.faq > div:not(.section-head) { margin-bottom: var(--s-5); }
+.faq p { max-width: 62ch; }
+.footer__col a, .footer__lede, .footer__legal { font-size: 14px; }
+@media (max-width: 639px) {
+  .nav__actions .btn { display: none; }
+  .choices { margin-top: var(--s-5); }
+  .choices div { grid-template-columns: 96px 1fr; gap: var(--s-3); padding: var(--s-2) 0; }
+  #chats .shot { max-width: 100%; aspect-ratio: 688 / 405; object-fit: cover; object-position: 50% 57%; }
+  #install .shot { margin-top: var(--s-6); }
+  .cmd { margin-bottom: var(--s-5); }
+  .faq > div:not(.section-head) { margin-bottom: var(--s-8); }
+}
+@media (max-width: 359px) { .footer .btn--xl { white-space: normal; font-size: 16px; padding-inline: var(--s-4); } }
+</style>
+<script>document.documentElement.classList.add('m-enter');setTimeout(()=>document.documentElement.classList.add('m-enter-done'),700)</script>
+<script src="assets/backgrounds/backgrounds.js"></script>
+<script>document.documentElement.classList.add('mo-js');setTimeout(()=>document.documentElement.classList.add('mo-safe'),2500)</script>
+<link rel="modulepreload" href="assets/moments/moments.js">
+<link rel="modulepreload" href="assets/moments/lib.js">
+<link rel="modulepreload" href="assets/moments/word-highlight/moment.js">
+</head>
+<body>
+<header class="nav nav--centre">
+  <div class="wrap nav__bar">
+    <a class="skip-link" href="#top">Skip to content</a>
+    <a class="nav__logo" href="#top"><span class="mark--gauge" aria-hidden="true"></span>Usage Guard</a>
+    <nav class="nav__links" aria-label="Main">
+      <div class="nav__item"><a class="nav__link" href="#limits">Limits</a></div>
+      <div class="nav__item"><a class="nav__link" href="#chats">Chats</a></div>
+      <div class="nav__item"><a class="nav__link" href="#install">Install</a></div>
+      <div class="nav__item"><a class="nav__link" href="#questions">Questions</a></div>
+    </nav>
+    <div class="nav__actions">
+      <a class="btn btn--primary" href="#install">Get the install command</a>
+    </div>
+    <button class="nav__toggle" type="button" aria-expanded="false" aria-label="Menu"><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M2 5h14M2 13h14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
+  </div>
+</header>
+
+<main id="top">
+  <section class="hero hero--centred" data-enter aria-labelledby="hero-h">
+    <div class="wrap"><div class="hero-text">
+      <div class="hero__c">
+        <h1 id="hero-h">Claude Code limits in your menu bar</h1>
+        <p class="hero__lead">Free for Mac. At 90% of your 5-hour limit Claude saves its work. At 100% it stops before paid credits.</p>
+        <div class="btn-row"><a class="btn btn--primary" href="#install">Get the install command<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8"/><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5"/></svg></a><a class="btn btn--secondary" href="https://github.com/sidkhuntia/usage-guard">Read the source</a></div>
+      </div>
+      <div class="hero__window">
+        <div class="ly-piece panel-shot"><img class="shot" src="shots/wrapping.png" width="688" height="816" alt="Usage Guard panel: wrapping up 2 chats, 5-hour limit at 92%, weekly limit at 31%" fetchpriority="high"></div>
+      </div>
+    </div></div>
+  </section>
+
+  <section class="section" id="limits" aria-labelledby="limits-h" style="--hm: 2">
+    <div class="wrap">
+      <div class="section-head"><h2 id="limits-h">What the app does near a limit</h2></div>
+      <div class="grid states">
+        <figure class="span-4">
+          <img class="shot" src="shots/room.png" width="688" height="816" alt="Panel reading Plenty of room, 5-hour limit at 23%" loading="lazy">
+          <h3>Shows both limits</h3>
+          <p>Five-hour and weekly use, with the time each one resets.</p>
+        </figure>
+        <figure class="span-4">
+          <img class="shot" src="shots/wrapping.png" width="688" height="816" alt="Panel reading Wrapping up 2 chats, 5-hour bar in orange at 92%" loading="lazy">
+          <h3>Asks Claude to wrap up</h3>
+          <p>From 90%, or 95% weekly, Claude finishes the step and saves.</p>
+        </figure>
+        <figure class="span-4">
+          <img class="shot" src="shots/stopped.png" width="688" height="816" alt="Panel reading Stopped until 04:12, 5-hour bar in red at 100%" loading="lazy">
+          <h3>Stops Claude at the limit</h3>
+          <p>No paid credits unless you allow them. You hear when it resets.</p>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <section class="section statement" id="why" data-moment="word-highlight" aria-label="Why it exists">
+    <div class="wrap">
+      <p class="mo-wh__text">A limit that lands mid-task leaves files half edited. Usage Guard asks Claude to close the step first and leave <strong>a note</strong> of what remains.</p>
+    </div>
+  </section>
+
+  <section class="section" id="chats" aria-labelledby="chats-h">
+    <div class="wrap">
+      <div class="grid grid--top">
+        <div class="span-6">
+          <div class="section-head"><h2 id="chats-h">Limit rules for each chat</h2></div>
+          <dl class="choices">
+            <div><dt>Wrap up</dt><dd>The default: finish cleanly near a limit.</dd></div>
+            <div><dt>Keep going</dt><dd>Run on to 100% for the chat that matters.</dd></div>
+            <div><dt>Budget</dt><dd>Stop one chat at an estimated API cost.</dd></div>
+            <div><dt>Settle</dt><dd>Clear a finished chat from the list.</dd></div>
+            <div><dt>Pause</dt><dd>Skip wrap-up requests for an hour.</dd></div>
+          </dl>
+        </div>
+        <div class="span-5 start-8">
+          <img class="shot" src="shots/chat.png" width="688" height="1056" alt="One chat opened in the panel, with Wrap up and Keep going and a $20 budget" loading="lazy">
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="install" aria-labelledby="install-h">
+    <div class="wrap">
+      <div class="grid grid--top">
+        <div class="span-6">
+          <div class="section-head"><h2 id="install-h">Install Usage Guard in one line</h2></div>
+          <p class="cmd-label">In Terminal, on macOS 14 or later</p>
+          <div class="cmd"><code id="cmd-curl">curl -fsSL https://raw.githubusercontent.com/sidkhuntia/usage-guard/main/scripts/get.sh | bash</code><button class="btn btn--secondary" type="button" data-copy="cmd-curl">Copy command</button></div>
+          <p class="cmd-label">Or with Homebrew</p>
+          <div class="cmd"><code id="cmd-brew">brew install --cask sidkhuntia/tap/usage-guard</code><button class="btn btn--secondary" type="button" data-copy="cmd-brew">Copy command</button></div>
+          <p class="note">Then restart Claude Code. Apple has not notarized this alpha, so a Homebrew install needs Open Anyway under Privacy &amp; Security. <a href="https://github.com/sidkhuntia/usage-guard/blob/main/scripts/get.sh">Read the install script</a></p>
+        </div>
+        <div class="span-5 start-8">
+          <img class="shot" src="shots/first-run.png" width="688" height="570" alt="The panel after install: no usage reading yet, send Claude a message" loading="lazy">
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="questions" aria-labelledby="questions-h" style="--hm: 2">
+    <div class="wrap">
+      <div class="grid grid--top">
+        <div class="span-6 faq">
+          <div class="section-head"><h2 id="questions-h">Questions about limits and data</h2></div>
+          <div><h3>What does the app cost?</h3><p>Nothing. Usage Guard is open source under the MIT licence.</p></div>
+          <div><h3>Can the app promise no charges?</h3><p>No. A request in flight can pass a limit, and parallel agents can overshoot. Set a spending limit with Anthropic too.</p></div>
+          <div><h3>What does the app read?</h3><p>Claude Code logs and transcripts on your Mac. If readings are stale, it asks Anthropic for your percentages. You can turn that off.</p></div>
+          <div><h3>What if a limit can't be read?</h3><p>Claude keeps working and the panel says so. Strict mode stops it instead.</p></div>
+          <div><h3>Which Claude accounts work?</h3><p>One Claude subscription per macOS user. ChatGPT and credits-only accounts are not supported.</p></div>
+          <div><h3>How do I remove the app?</h3><p>Choose Disconnect in the app, then delete it. Your old status line comes back.</p></div>
+        </div>
+        <div class="span-5 start-8">
+          <img class="shot" src="shots/settings.png" width="688" height="1042" alt="The settings screen: wrap-up levels, paid credits off, and checking usage with Anthropic" loading="lazy">
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="footer closing footer--statement" id="contact" aria-labelledby="close-h">
+  <div class="wrap">
+    <div class="closing__cta close--type">
+      <div class="section-head">
+        <h2 id="close-h">Install before the next limit</h2>
+        <p>Free for Claude Code on macOS 14 or later.</p>
+      </div>
+      <a class="btn btn--primary btn--xl btn--wide" href="#install">Get the install command<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8"/><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5"/></svg></a>
+    </div>
+    <div class="closing__links">
+      <div class="grid">
+        <div class="span-6 stack-4">
+          <a class="nav__logo" href="#top"><span class="mark--gauge" aria-hidden="true"></span>Usage Guard</a>
+          <p class="footer__lede">A menu bar app for Claude Code subscription limits.</p>
+        </div>
+        <div class="span-3 footer__col"><h3>Page</h3><ul><li><a href="#limits">Limits</a></li><li><a href="#chats">Chats</a></li><li><a href="#questions">Questions</a></li></ul></div>
+        <div class="span-3 footer__col"><h3>Project</h3><ul><li><a href="https://github.com/sidkhuntia/usage-guard">Source on GitHub</a></li><li><a href="https://github.com/sidkhuntia/usage-guard/releases">Releases</a></li><li><a href="https://github.com/sidkhuntia/usage-guard/blob/main/LICENSE">Licence</a></li></ul></div>
+      </div>
+      <div class="footer__legal">
+        <span>&copy; 2026 Usage Guard. Not affiliated with Anthropic. Claude is a trademark of Anthropic.</span>
+      </div>
+    </div>
+  </div>
+</footer>
+
+<script type="module" src="assets/system.js"></script>
+<script type="module" src="assets/motion/motion.js"></script>
+<script type="module" src="assets/layout/layout.js"></script>
+<script>
+for (const button of document.querySelectorAll('[data-copy]')) {
+  button.addEventListener('click', async () => {
+    const source = document.getElementById(button.dataset.copy);
+    try { await navigator.clipboard.writeText(source.textContent); button.textContent = 'Copied'; }
+    catch { getSelection().selectAllChildren(source); button.textContent = 'Press ⌘C'; }
+    setTimeout(() => { button.textContent = 'Copy command'; }, 2000);
+  });
+}
+</script>
+</body>
+</html>
