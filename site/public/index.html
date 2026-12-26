@@ -51,6 +51,11 @@
 .choices dd { margin: 0; color: var(--muted); }
 #chats .shot, #questions .shot { max-width: 384px; }
 @media (min-width: 1024px) { #chats .shot, #questions .shot { margin-left: auto; } }
+@media (max-width: 1023px) {
+  html[data-type] main > section.section, html[data-type] footer.closing { height: auto; min-height: 0; padding-block: 56px; scroll-margin-top: 24px; }
+  html[data-type] footer.closing > .wrap { height: auto; }
+  html[data-type] footer.closing .closing__links { margin-top: 56px; }
+}
 @media (min-width: 640px) and (max-width: 1023px) { .states > figure { grid-column: span 4; } .states h3 { font-size: 16px; } #install .shot { max-width: 420px; margin-top: var(--s-6); } }
 .cmd-label { margin: 0 0 var(--s-2); color: var(--muted); font-size: 14px; }
 .cmd { display: grid; justify-items: start; gap: var(--s-3); margin-bottom: var(--s-7); }
@@ -66,10 +71,9 @@
   .nav__actions .btn { display: none; }
   .choices { margin-top: var(--s-5); }
   .choices div { grid-template-columns: 96px 1fr; gap: var(--s-3); padding: var(--s-2) 0; }
-  #chats .shot { max-width: 100%; aspect-ratio: 688 / 405; object-fit: cover; object-position: 50% 57%; }
+  #chats .shot { max-width: 100%; margin-top: var(--s-6); }
   #install .shot { margin-top: var(--s-6); }
   .cmd { margin-bottom: var(--s-5); }
-  .faq > div:not(.section-head) { margin-bottom: var(--s-8); }
 }
 @media (max-width: 359px) { .footer .btn--xl { white-space: normal; font-size: 16px; padding-inline: var(--s-4); } }
 </style>
@@ -112,7 +116,7 @@
     </div></div>
   </section>
 
-  <section class="section" id="limits" aria-labelledby="limits-h" style="--hm: 2">
+  <section class="section" id="limits" aria-labelledby="limits-h">
     <div class="wrap">
       <div class="section-head"><h2 id="limits-h">What the app does near a limit</h2></div>
       <div class="grid states">
@@ -179,7 +183,7 @@
     </div>
   </section>
 
-  <section class="section" id="questions" aria-labelledby="questions-h" style="--hm: 2">
+  <section class="section" id="questions" aria-labelledby="questions-h">
     <div class="wrap">
       <div class="grid grid--top">
         <div class="span-6 faq">
